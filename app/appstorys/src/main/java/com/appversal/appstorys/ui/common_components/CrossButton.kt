@@ -48,6 +48,7 @@ internal fun CrossButton(
 ) {
     val context = LocalContext.current
     val buttonSize = config.size
+    val hasImage = !config.imageUrl.isNullOrBlank()
 
     val borderWidth = remember(buttonSize) {
         (buttonSize * 0.05f)//.coerceIn(0.5.dp, 2.dp)
@@ -68,10 +69,17 @@ internal fun CrossButton(
                     buttonSize
                 }
             )
-            .clip(CircleShape)
-            .background(config.fillColor)
             .then(
-                if (config.strokeColor != Color.Transparent) {
+                if (!hasImage) {
+                    Modifier.clip(CircleShape)
+                } else {
+                    Modifier
+                }
+            )
+            // An uploaded icon is drawn as is: no fill, border or rounding around it.
+            .background(if (hasImage) Color.Transparent else config.fillColor)
+            .then(
+                if (!hasImage && config.strokeColor != Color.Transparent) {
                     Modifier.border(borderWidth, config.strokeColor, CircleShape)
                 } else {
                     Modifier
@@ -91,11 +99,10 @@ internal fun CrossButton(
             AsyncImage(
                 model = imageRequest,
                 contentDescription = "Close",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
             )
+
         } else {
             Icon(
                 painter = painterResource(R.drawable.cross),

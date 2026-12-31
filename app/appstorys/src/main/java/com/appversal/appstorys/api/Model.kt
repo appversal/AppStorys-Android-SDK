@@ -12,8 +12,9 @@ sealed class CampaignDetails
 @Keep
 @Serializable
 data class ValidateAccountRequest(
-    val app_id: String?,
-    val account_id: String?,
+    // v2 only — v3 identifies the account from the X-Api-Key header.
+//    val app_id: String?,
+//    val account_id: String?,
     val user_id: String?,
     val attributes: Map<String, JsonElement>? = null
 )
@@ -32,6 +33,14 @@ data class CampaignVariant(
     val v_id: String
 )
 
+// NOTIFICATIONS DISABLED: request body for subscribe-fcm / unsubscribe-fcm, uncomment to re-enable.
+// @Keep
+// @Serializable
+// data class FcmSubscriptionRequest(
+//     val user_id: String,
+//     val device_push_token: String? = null
+// )
+
 @Keep
 @Serializable
 data class VariantCampaignDetails(
@@ -45,14 +54,27 @@ data class EligibleCampaignsResponse(
     val userId: String,
     val variants: List<CampaignVariant>? = null,
     val personalization_data: Map<String, String>? = null,
-    val test_user: Boolean? = null
+    val test_user: Boolean? = null,
+    val screen_capture_enabled: Boolean? = null
 )
 
 @Keep
 @Serializable
 data class IdentifyPositionsRequest(
     val screen_name: String?,
-    val position_list: List<String>?
+    val position_list: List<String>?,
+    // position -> where that widget slot sits on the captured screenshot
+    val identifier_data: Map<String, WidgetSlotFrame>? = null
+)
+
+/** `y` = top of the slot in window px on the identify-elements screenshot; screen size for scaling. */
+@Keep
+@Serializable
+data class WidgetSlotFrame(
+    val y: Int,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val nav_bar_height: Int
 )
 
 @Keep
@@ -109,7 +131,8 @@ data class Campaign(
     val details: CampaignDetails?,
     val position: String?,
     val screen: String?,
-    @SerialName("trigger_event") val triggerEvent: TriggerEvent?
+    @SerialName("trigger_event") val triggerEvent: TriggerEvent?,
+    val priority: Int = Int.MAX_VALUE
 )
 
 @Keep
@@ -198,7 +221,8 @@ data class StoryButtonMargin(
 @Serializable
 data class StoryNameConfig(
     val font: String?,
-    val size: Int?
+    val size: Int?,
+    val fontDecoration: List<String>? = null
 )
 
 @Keep
@@ -215,12 +239,16 @@ data class StorySoundToggleConfig(
 data class StorySlide(
     val id: String?,
     val parent: String?,
-    val image: String?,
-    val video: String?,
+    val image: String?,                                 // Background image URL (flat/legacy + studio background)
+    val video: String?,                                 // Background video URL (flat/legacy + studio background)
     val link: String?,
     @SerialName("button_text") val buttonText: String?,
     val order: Int?,
-    val styling: StorySlideStyling?
+    val styling: StorySlideStyling?,
+
+    // ---- Studio editor (new) ----
+    val content: StorySlideContent? = null,             // Foreground media/text/ctas/elements arrays
+    val interactions: List<StoryInteraction>? = null    // Interactive widgets (poll, quiz, etc.)
 )
 
 @Keep
@@ -233,10 +261,372 @@ data class StorySlideStyling(
     val ctaHeight: Int?,
     val ctaMargins: StoryCtaMargins?,
     val ctaText: StoryCtaText?,
-    val fullWidthCta: Boolean?,
 
-    // New nested CTA structure from backend
-    val cta: StoryCtaConfig? = null
+    // New nested CTA structure from backend (single-CTA flat path)
+    val cta: StoryCtaConfig? = null,
+
+    // ---- Studio editor (new) ----
+    val editorSource: String? = null,                   // "studio" when slide is built in the new editor
+    val background: StorySlideBackground? = null,      // Solid / gradient + background media metadata
+    val text: List<StoryTextStyling>? = null,          // Per-text styling (matched by id with content.text[].id)
+    val ctas: List<StoryContentCtaStyling>? = null,    // Per-cta styling (matched by id with content.ctas[].id)
+    val image: List<StoryContentImageStyling>? = null, // Per-image styling (matched by id with content.image[].id)
+    val video: List<StoryContentVideoStyling>? = null, // Per-video styling (matched by id with content.video[].id)
+    val lottie: List<StoryContentLottieStyling>? = null, // Per-lottie styling (matched by id with content.lottie[].id)
+    val elements: List<StoryContentElementStyling>? = null // Per-element styling (matched by id with content.elements[].id)
+)
+
+// =====================================================================
+// Slide content (studio editor) — foreground items rendered over the
+// background in a 1080x2160 canva-space (mapped to screen via scaling)
+// =====================================================================
+
+@Keep
+@Serializable
+data class StorySlideContent(
+    val canva: StoryCanva? = null,
+    val image: List<StoryContentImage>? = null,
+    val video: List<StoryContentVideo>? = null,
+    val lottie: List<StoryContentLottie>? = null,
+    val text: List<StoryContentText>? = null,
+    val ctas: List<StoryContentCta>? = null,
+    val elements: List<StoryContentElement>? = null
+)
+
+@Keep
+@Serializable
+data class StoryCanva(
+    val device: String? = null,
+    val width: Float? = null,
+    val height: Float? = null,
+    val x: Float? = null,
+    val y: Float? = null
+)
+
+@Keep
+@Serializable
+data class StoryPosition(
+    val x: Float? = null,
+    val y: Float? = null
+)
+
+@Keep
+@Serializable
+data class StorySize(
+    val width: Float? = null,
+    val height: Float? = null
+)
+
+@Keep
+@Serializable
+data class StoryAnimation(
+    val type: String? = null,
+    val direction: String? = null
+)
+
+@Keep
+@Serializable
+data class StoryFlip(
+    val horizontal: Boolean? = null,
+    val vertical: Boolean? = null
+)
+
+// -------- Background (slide-level) --------
+
+@Keep
+@Serializable
+data class StorySlideBackground(
+    val color: StoryBackgroundColor? = null,
+    val media: StoryBackgroundMedia? = null
+)
+
+@Keep
+@Serializable
+data class StoryBackgroundColor(
+    val type: String? = null,           // "solid" | "gradient"
+    val solid: String? = null,
+    val opacity: Float? = null,
+    val gradient: StoryGradient? = null
+)
+
+@Keep
+@Serializable
+data class StoryGradient(
+    val direction: String? = null,      // "top" | "bottom" | "left" | "right" | "tl" | "tr" | "bl" | "br"
+    val from: String? = null,
+    val to: String? = null,
+    val stops: List<StoryGradientStop>? = null
+)
+
+@Keep
+@Serializable
+data class StoryGradientStop(
+    val id: String? = null,
+    val color: String? = null,
+    val offset: Float? = null,
+    val opacity: Float? = null
+)
+
+@Keep
+@Serializable
+data class StoryBackgroundMedia(
+    val type: String? = null,           // "image" | "video"
+    val sizing: String? = null,         // "fill" | "fit"
+    val position: String? = null,       // "top-center" | "center" | "bottom-center" | ...
+    val duration: Long? = null
+)
+
+// -------- Foreground IMAGE --------
+
+@Keep
+@Serializable
+data class StoryContentImage(
+    val id: String? = null,
+    val link: String? = null,
+    val position: StoryPosition? = null,
+    val width: Float? = null,
+    val height: Float? = null,
+    val z: Int? = null,
+    val duration: JsonElement? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentImageStyling(
+    val id: String? = null,
+    val opacity: Float? = null,
+    val rotation: Float? = null,
+    val cornerRadius: Float? = null,
+    val flip: StoryFlip? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null,
+    // Studio "how should this media fill its box" key. The editor has shipped it
+    // under three different names over time, so all three are accepted:
+    //   "fit" / "contain" → letterbox inside the box
+    //   anything else (incl. absent) → crop-fill, the historical default
+    val objectFit: String? = null,
+    val sizing: String? = null,
+    val fit: String? = null
+)
+
+// -------- Foreground VIDEO --------
+
+@Keep
+@Serializable
+data class StoryContentVideo(
+    val id: String? = null,
+    val link: String? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentVideoStyling(
+    val id: String? = null,
+    val position: StoryPosition? = null,
+    val width: Float? = null,
+    val height: Float? = null,
+    val z: Int? = null,
+    val opacity: Float? = null,
+    val rotation: Float? = null,
+    val cornerRadius: Float? = null,
+    val loop: Boolean? = null,
+    val muted: Boolean? = null,
+    val flip: StoryFlip? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null,
+    // Studio fit key — same three aliases as StoryContentImageStyling.
+    //   "fill" / "cover" → crop-fill
+    //   "fit" / "contain" (or absent) → letterbox, the historical default
+    val objectFit: String? = null,
+    val sizing: String? = null,
+    val fit: String? = null
+)
+
+// -------- Foreground LOTTIE --------
+// Studio emits lottie exactly like video: a `content.lottie[]` array of
+// { id, link } paired with a `styling.lottie[]` array matched by id.
+
+@Keep
+@Serializable
+data class StoryContentLottie(
+    val id: String? = null,
+    val link: String? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentLottieStyling(
+    val id: String? = null,
+    val position: StoryPosition? = null,
+    val width: Float? = null,
+    val height: Float? = null,
+    val z: Int? = null,
+    val opacity: Float? = null,
+    val rotation: Float? = null,
+    val cornerRadius: Float? = null,
+    val loop: Boolean? = null,
+    val flip: StoryFlip? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null,
+    // Studio fit key — same three aliases as StoryContentImageStyling.
+    val objectFit: String? = null,
+    val sizing: String? = null,
+    val fit: String? = null
+)
+
+// -------- Foreground TEXT --------
+
+@Keep
+@Serializable
+data class StoryContentText(
+    val id: String? = null,
+    val text: String? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentTextFont(
+    val fontFamily: String? = null,
+    val fontSize: Float? = null,
+    val fontWeight: Int? = null,
+    val fontDecoration: List<String>? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentTextAlignment(
+    val horizontalAlignment: String? = null,   // "left" | "center" | "right"
+    val verticalAlignment: String? = null      // "top" | "middle" | "bottom"
+)
+
+@Keep
+@Serializable
+data class StoryTextStyling(
+    val id: String? = null,
+    val color: JsonElement? = null,
+    val font: StoryContentTextFont? = null,
+    val alignment: StoryContentTextAlignment? = null,
+    val position: StoryPosition? = null,
+    val size: StorySize? = null,
+    val rotation: Float? = null,
+    val flip: StoryFlip? = null,
+    val opacity: Float? = null,
+    val letterSpacing: Float? = null,
+    val lineHeight: Float? = null,
+    val z: Int? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null
+)
+
+// -------- Foreground CTA (studio array form, distinct from legacy single-cta path) --------
+
+@Keep
+@Serializable
+data class StoryContentCta(
+    val id: String? = null,
+    val type: String? = null,                // "swipe_up" | "image" | "pill" | "rectangle" | ...
+    val text: String? = null,
+    val redirectUrl: String? = null,
+    val imageUrl: String? = null,
+    val svg: String? = null,
+    val url: String? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentCtaStyling(
+    val id: String? = null,
+    val position: StoryPosition? = null,
+    val size: StorySize? = null,
+    val width: Float? = null,
+    val height: Float? = null,
+    val background: JsonElement? = null,   // hex string (legacy) or {color, opacity} object
+    val textColor: JsonElement? = null,    // hex string (legacy) or {color, opacity} object
+    val borderColor: JsonElement? = null,  // hex string (legacy) or {color, opacity} object
+    val borderWidth: Float? = null,
+    val borderRadius: Float? = null,
+    val pillBorderRadius: Float? = null,
+    val fontSize: Float? = null,        // legacy flat field — kept for backward compatibility
+    val font: StoryContentTextFont? = null, // new nested font object (fontFamily, fontSize, fontWeight, fontDecoration)
+    val opacity: Float? = null,
+    val rotation: Float? = null,
+    val transparent: Boolean? = null,
+    val arrowAnimation: Boolean? = null,
+    val arrowColor: JsonElement? = null,   // hex string (legacy) or {color, opacity} object
+    val arrowSize: Float? = null,
+    val ctaAnimation: String? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null,     // { start, end } seconds into the slide, or null
+    val pillH: Float? = null,
+    val z: Int? = null
+)
+
+// -------- Foreground ELEMENTS (shapes, stickers, frames) --------
+
+@Keep
+@Serializable
+data class StoryContentElement(
+    val id: String? = null,
+    val type: String? = null,            // "shape" | "sticker" | "frame"
+    val url: String? = null,             // SVG url (fallback render)
+    val image: String? = null,           // Sticker image url
+    val svgPath: String? = null,         // Shape path
+    val styleType: String? = null,       // "filled" | "outline"
+    val fill: JsonElement? = null,       // hex string (legacy) or {color, opacity} object
+    val stroke: JsonElement? = null,     // hex string (legacy) or {color, opacity} object
+    val strokeWidth: Float? = null,
+    val frameStyle: String? = null,      // "classic" | "rounded" | ...
+    val shadowBlur: Float? = null,
+    val shadowColor: JsonElement? = null,  // hex string (legacy) or {color, opacity} object
+    val shadowOffsetX: Float? = null,
+    val shadowOffsetY: Float? = null,
+    val shadowOpacity: Float? = null,
+    val cornerRadius: Float? = null,
+    val label: String? = null,
+    val source: String? = null,
+    val position: StoryPosition? = null,
+    val size: StorySize? = null,
+    val rotation: Float? = null
+)
+
+@Keep
+@Serializable
+data class StoryContentElementStyling(
+    val id: String? = null,
+    val position: StoryPosition? = null,
+    val size: StorySize? = null,
+    val color: JsonElement? = null,        // hex string (legacy) or {color, opacity} object
+    val strokeColor: JsonElement? = null,  // hex string (legacy) or {color, opacity} object
+    val strokeWidth: Float? = null,
+    val cornerRadius: Float? = null,
+    val opacity: Float? = null,
+    val rotation: Float? = null,
+    val flip: String? = null,
+    val animation: StoryAnimation? = null,
+    val duration: JsonElement? = null,     // { start, end } seconds into the slide, or null
+    val z: Int? = null
+)
+
+// =====================================================================
+// Interactive widgets — poll, quiz, media-quiz, rating, reaction,
+// countdown, promo, input. Config + styling are interaction-specific
+// so we use JsonObject for forward compatibility.
+// =====================================================================
+
+@Keep
+@Serializable
+data class StoryInteraction(
+    val id: String? = null,
+    @SerialName("interaction_type") val interactionType: String? = null,  // "POLL" | "QUIZ" | "MEDIA_QUIZ" | "RATING" | "REACTION" | "COUNTDOWN" | "PROMO" | "INPUT"
+    val isActive: Boolean? = null,
+    val order: Int? = null,
+    val config: JsonObject? = null,
+    val styling: JsonObject? = null,
+    // Live aggregate results for this sticker, e.g.
+    //   { "percentages": { "option1": 60, "option2": 40 }, "total_votes": 5 }
+    // Consumed by POLL (bar widths / "60%" labels) and REACTION (bubble counts).
+    // Absent/empty → the renderers fall back to a proportional placeholder split.
+    val analytics: JsonObject? = null
 )
 
 @Keep
@@ -382,6 +772,7 @@ data class WidgetStyling(
     val topRightRadius: Int?,
     val bottomLeftRadius: Int?,
     val bottomRightRadius: Int?,
+    val soundToggle: SoundToggle? = null,
 )
 
 @Keep
@@ -415,9 +806,9 @@ data class FloaterStyling(
     val topRightRadius: String?,
     val bottomLeftRadius: String?,
     val bottomRightRadius: String?,
-    val floaterBottomPadding: String?,
-    val floaterRightPadding: String?,
-    val floaterLeftPadding: String?,
+    val marginBottom: String?,
+    val marginLeft: String?,
+    val marginRight: String?
 )
 
 @Keep
@@ -569,7 +960,7 @@ data class CsatOptions(
 @Keep
 @Serializable
 data class CsatOptionStyle(
-    val borderWidth: Int?,
+    val borderWidth: Double?,
     val colors: CsatColors?,
     val textStyle: CsatTextStyle?
 )
@@ -650,6 +1041,8 @@ data class CsatTextElement(
 data class CsatRating(
     val displayText: String? = null,
     val high: CsatRatingStyle? = null,
+    val spacing: Int?,
+    val cornerRadius: CornerRadius?,
     val low: CsatRatingStyle? = null,
     val unselected: CsatRatingStyle? = null,
     // Nested star structure from JSON
@@ -821,7 +1214,15 @@ data class Tooltip(
     val titleText: String?,
     val subtitleText: String?,
     val ctaText: String?,
-    val styling: TooltipStyling?
+    val styling: TooltipStyling?,
+    // Per-step audio uploaded on the dashboard. Defaulted so payloads without it still decode.
+    val audioConfig: TooltipAudioConfig? = null
+)
+
+@Keep
+@Serializable
+data class TooltipAudioConfig(
+    val link: String? = null
 )
 
 @Keep
@@ -1309,7 +1710,8 @@ data class SurveyAppearance(
     // Legacy field — kept for backward compat until backend fully renames to backdropOpacity
     val backgroundOpacity: Int? = null,
     val cornerRadius: CornerRadius? = null,
-    val displayDelay: Int? = null
+    val displayDelay: Int? = null,
+    val padding: Margin? = null
 )
 
 @Keep
@@ -1378,7 +1780,15 @@ data class SurveyStyling(
     val cta: SurveyCtaConfig? = null,
     val title: SurveyThankyouTextElement? = null,
     val subtitle: SurveyThankyouTextElement? = null,
-    val options: SurveyOptionsConfig? = null
+    val options: SurveyOptionsConfig? = null,
+    val content: SurveyContentConfig? = null
+)
+
+@Keep
+@Serializable
+data class SurveyContentConfig(
+    val isIntroductionPage: Boolean? = null,
+    val isThankyouPage: Boolean? = null
 )
 
 @Keep
@@ -1478,7 +1888,18 @@ data class ModalContent(
     @SerialName("secondayCta") val secondayCta: String? = null,
     @SerialName("secondaryCta") val secondaryCtaAlt: String? = null,
     // Accept content-level enable flag (some payloads put this under content)
-    @SerialName("enableCrossButton") val enableCrossButton: String? = null
+    @SerialName("enableCrossButton") val enableCrossButton: String? = null,
+    // N-CTA format: "vertical" stacks the buttons, "horizontal" puts them in one row
+    val layout: String? = null,
+    @SerialName("cta_config") val ctaConfig: List<ModalCtaItem>? = null
+)
+
+@Serializable
+data class ModalCtaItem(
+    val text: String? = null,
+    val order: Int? = null,
+    val styling: ModalCta? = null,
+    val redirection: ModalRedirection? = null
 )
 
 @Serializable
@@ -1630,7 +2051,8 @@ data class ModalTextStyling(
     val fontStyle: String? = null,
     val size: Int? = null,
     val fontSize: Int? = null,  // Alternate field name
-    val fontDecoration: List<String>? = null  // Support bold, italic, underline
+    val fontDecoration: List<String>? = null,  // Support bold, italic, underline
+    val margin: CommonMargins? = null  // dashboard {top,right,bottom,left}
 )
 
 @Serializable
@@ -1658,6 +2080,7 @@ data class ModalBackdrop(
 @Serializable
 data class ModalDimension(
     val height: String? = null,
+    val width: Int? = null,
     val borderWidth: String? = null
 )
 
@@ -2091,11 +2514,37 @@ data class WheelConfigurationStyling(
 @Serializable
 data class WheelRewardStyling(
     val backdropColor: String? = null,
+    // Paired with backdropColor, exactly as the wheel's own backdrop does it. Its
+    // absence here meant ignoreUnknownKeys dropped the dashboard's opacity slider
+    // and the reward backdrop always painted at full strength.
+    val backdropOpacity: Int? = null,
+    // The dashboard splits the card in two: the band behind the prize artwork and
+    // the body under it. cardBackgroundColor is the older single-colour field and
+    // is no longer sent; it stays as the body's fallback.
+    val cardHeaderColor: String? = null,
+    val cardBodyColor: String? = null,
     val cardBackgroundColor: String? = null,
+    // ONE CTA for every slice, configured under Reward Configuration. Its container
+    // is shaped like the spin button's (fullWidth/width), not like the per-slice
+    // block's (ctaFullWidth/ctaWidth), so it reuses those leaf types.
+    val cta: WheelRewardCtaStyling? = null,
+    // Frame around the prize artwork, shared by every slice's reward. The same
+    // block a wheel slice carries as wheelStyling.image, configured from the
+    // same kind of control the story circle uses: a four-corner radius.
+    val image: WheelSliceImageStyling? = null,
     val confetti: WheelConfettiConfig? = null,
     val crossButton: WheelCrossButtonConfig? = null,
     val title: WheelTextStyleConfig? = null,
     val subtitle: WheelTextStyleConfig? = null
+)
+
+@Keep
+@Serializable
+data class WheelRewardCtaStyling(
+    val container: WheelButtonContainerStyle? = null,
+    val cornerRadius: CornerRadius? = null,
+    val margin: WheelMargin? = null,
+    val text: WheelButtonTextStyle? = null
 )
 
 @Keep

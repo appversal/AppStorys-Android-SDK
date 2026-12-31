@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Needed to show notifications on Android 13+ -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- NOTIFICATIONS DISABLED: uncomment to re-enable push notifications.
+    Needed to show notifications on Android 13+
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    -->
 
     <application>
+        <!-- NOTIFICATIONS DISABLED: uncomment to re-enable push notifications.
         <service
             android:name="com.appversal.appstorys.notifications.AppStorysMessagingService"
             android:exported="false">
@@ -13,8 +17,27 @@
             </intent-filter>
         </service>
 
-        <receiver
-            android:name="com.appversal.appstorys.notifications.AppStorysNotificationReceiver"
-            android:exported="false" />
-    </application>
+        <activity
+            android:name="com.appversal.appstorys.notifications.AppStorysNotificationActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleTop" />
+        -->
+    
+    <!-- Required: set your sentry.io project identifier (DSN) -->
+    <meta-data android:name="io.sentry.dsn" android:value="https://394efa3f4a60c5faf74e1532dc6f0dd0@o4511903553028096.ingest.us.sentry.io/4512072885010432" />
+
+    <!-- enable automatic breadcrumbs for user interactions (clicks, swipes, scrolls) -->
+    <meta-data android:name="io.sentry.traces.user-interaction.enable" android:value="true" />
+    <!-- enable screenshot for crashes (could contain sensitive/PII data) -->
+    <meta-data android:name="io.sentry.attach-screenshot" android:value="true" />
+    <!-- enable view hierarchy for crashes -->
+    <meta-data android:name="io.sentry.attach-view-hierarchy" android:value="true" />
+
+    <!-- enable the performance API by setting a sample-rate, adjust in production env -->
+    <meta-data android:name="io.sentry.traces.sample-rate" android:value="1.0" />
+</application>
 </manifest>

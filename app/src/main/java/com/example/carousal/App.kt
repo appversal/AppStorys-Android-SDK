@@ -23,8 +23,7 @@ class App : Application() {
         // Initialize CampaignManager with userId and appId
         AppStorys.initialize(
             context = this,
-            appId =  "5a2ecc86-346a-4895-b14c-f662cc12071b",
-            accountId = "70ddda52-2106-453b-919a-d63d1287bdf7",
+            apiKey = "YOUR_API_KEY", // paste the API key from the AppStorys dashboard
 //            appId = "43c4cf88-d0d6-4b22-8bd7-1c3082880d15",  // prod test
 //            accountId = "d496d92f-8e4d-4312-b763-915d3966497c",  // prod test
 //            appId = "f69bdccf-b20f-4938-b39e-7075d76db791",  // dev test
@@ -32,7 +31,7 @@ class App : Application() {
 //            userId = userId,
             userId = "0398b8cb-1037-43e5-a4d7-82fe6de64fe8",
 //            userId = "b119f894-37fe-44a2-9108-77d06dedf912",
-            navigateToScreen = { screen ->
+            navigateToScreen = { screen, _ ->
                 println("Navigating to $screen")
                 navigateToScreen(screen)
             }

@@ -1,8 +1,9 @@
 package com.appversal.appstorys.ui
 
+import com.appversal.appstorys.utils.SdkErrorTracker
+import com.appversal.appstorys.utils.GifImageLoader
 import android.annotation.SuppressLint
 import android.graphics.Rect
-import android.os.Build.VERSION.SDK_INT
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,7 +28,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -47,11 +51,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.rememberAsyncImagePainter
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.airbnb.lottie.compose.LottieAnimation
@@ -63,7 +68,6 @@ import com.appversal.appstorys.AppStorys.handleTooltipAction
 import com.appversal.appstorys.api.TextStyling
 import com.appversal.appstorys.api.Tooltip
 import com.appversal.appstorys.ui.common_components.CommonText
-import com.appversal.appstorys.ui.xml.toDp
 import com.appversal.appstorys.utils.AppStorysCoordinates
 import com.appversal.appstorys.utils.isGifUrl
 import com.appversal.appstorys.utils.isLottieUrl
@@ -77,6 +81,8 @@ internal fun TooltipContent(
     tooltip: Tooltip,
     coordinates: AppStorysCoordinates,
 ) {
+    TooltipAudioEffect(tooltip)
+
     val density = LocalDensity.current.density
     val view = LocalView.current.rootView
 
@@ -107,7 +113,9 @@ internal fun TooltipContent(
         rect
     }
 
-    val targetBounds = remember {
+    // Keyed on coordinates: the target can move (scroll) after first composition,
+    // and the bubble/arrow must follow the highlight instead of staying at the first position.
+    val targetBounds = remember(coordinates) {
         coordinates.boundsInRoot()
     }
     val spaceBelow = visibleBounds.bottom - targetBounds.bottom
@@ -118,8 +126,9 @@ internal fun TooltipContent(
         (tooltip.styling?.appearance?.arrowStyle?.height ?: 8) * density
     val arrowWidthPx = (tooltip.styling?.appearance?.arrowStyle?.width ?: 8) * density
 
-    // Small gap between target element and arrow
-    val elementArrowGap = 5 * density
+    // Arrow starts outside the highlight: its padding (same 8dp default as the Showcase) plus a small gap
+    val highlightPaddingPx = (tooltip.styling?.appearance?.highlight?.padding ?: 8) * density
+    val elementArrowGap = highlightPaddingPx + 5 * density
 
     BoxWithConstraints(
         modifier = Modifier
@@ -216,7 +225,6 @@ internal fun TooltipContent(
                                 val spaceAbove = targetBounds.top - visibleBounds.top
                                 val arrowHeight =
                                     (tooltip.styling?.appearance?.arrowStyle?.height ?: 8) * density
-                                val elementArrowGap = 5 * density
 
                                 val showBelowDynamic =
                                     spaceBelow >= actualHeight + arrowHeight + elementArrowGap ||
@@ -251,30 +259,25 @@ private fun ImageContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
     }
 
     val cornerRadius = RoundedCornerShape(
-        topStart = (tooltip.styling?.appearance?.cornerRadius?.topLeft ?: 0f).toDp(),
-        topEnd = (tooltip.styling?.appearance?.cornerRadius?.topRight ?: 0f).toDp(),
-        bottomStart = (tooltip.styling?.appearance?.cornerRadius?.bottomLeft ?: 0f).toDp(),
-        bottomEnd = (tooltip.styling?.appearance?.cornerRadius?.bottomRight ?: 0f).toDp(),
+        topStart = (tooltip.styling?.appearance?.cornerRadius?.topLeft ?: 0).dp,
+        topEnd = (tooltip.styling?.appearance?.cornerRadius?.topRight ?: 0).dp,
+        bottomStart = (tooltip.styling?.appearance?.cornerRadius?.bottomLeft ?: 0).dp,
+        bottomEnd = (tooltip.styling?.appearance?.cornerRadius?.bottomRight ?: 0).dp,
     )
 
+    // The caller already sized this Box to styling.appearance.imageDimensions,
+    // so every media type fills that box edge-to-edge and crops the overflow
+    // (Crop keeps the aspect ratio; FillBounds would stretch the artwork).
+    val mediaModifier = Modifier.fillMaxSize()
+
     Box(
-        modifier =
-            modifier.then(
-                tooltip.styling?.let { padding ->
-                    Modifier
-                        .background(
-                            color = tooltip.styling.appearance?.colors?.tooltip.toColor(
-                                Color.Transparent
-                            ), shape = cornerRadius
-                        )
-                        .clip(cornerRadius)
-                        .noRippleClickable(
-                            onClick = {
-                                handleTooltipAction(tooltip, true)
-                            }
-                        )
-                } ?: Modifier
-            ),
+        modifier = modifier
+            .background(
+                color = tooltip.styling?.appearance?.colors?.tooltip.toColor(Color.Transparent),
+                shape = cornerRadius
+            )
+            .clip(cornerRadius)
+            .noRippleClickable(onClick = { handleTooltipAction(tooltip, true) }),
         content = {
             when {
                 isLottieUrl(url) -> {
@@ -285,22 +288,13 @@ private fun ImageContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
                     LottieAnimation(
                         composition = composition,
                         iterations = LottieConstants.IterateForever,
-                        modifier = Modifier.fillMaxSize()
+                        contentScale = ContentScale.Crop,
+                        modifier = mediaModifier
                     )
                 }
 
                 isGifUrl(url) -> {
-                    val imageLoader = remember {
-                        ImageLoader.Builder(context)
-                            .components {
-                                if (SDK_INT >= 28) {
-                                    add(ImageDecoderDecoder.Factory())
-                                } else {
-                                    add(GifDecoder.Factory())
-                                }
-                            }
-                            .build()
-                    }
+                    val imageLoader = GifImageLoader.get(context)
 
                     val painter = rememberAsyncImagePainter(
                         ImageRequest.Builder(context)
@@ -318,8 +312,8 @@ private fun ImageContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
                     Image(
                         painter = painter,
                         contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        contentScale = ContentScale.Crop,
+                        modifier = mediaModifier
                     )
                 }
 
@@ -338,8 +332,19 @@ private fun ImageContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
                     AsyncImage(
                         model = imageRequest,
                         contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        onError = { assetError ->
+                            SdkErrorTracker.onAssetFailed(
+                                campaignId = null,
+                                campaignType = "TTP",
+                                screen = null,
+                                assetType = "image",
+                                url = assetError.result.request.data.toString(),
+                                message = assetError.result.throwable.message
+                                    ?: assetError.result.throwable::class.java.simpleName
+                            )
+                        },
+                        contentScale = ContentScale.Crop,
+                        modifier = mediaModifier
                     )
                 }
             }
@@ -355,10 +360,10 @@ private fun TextContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
     }
 
     val cornerRadius = RoundedCornerShape(
-        topStart = (tooltip.styling?.appearance?.cornerRadius?.topLeft ?: 8f).toDp(),
-        topEnd = (tooltip.styling?.appearance?.cornerRadius?.topRight ?: 8f).toDp(),
-        bottomStart = (tooltip.styling?.appearance?.cornerRadius?.bottomLeft ?: 8f).toDp(),
-        bottomEnd = (tooltip.styling?.appearance?.cornerRadius?.bottomRight ?: 8f).toDp(),
+        topStart = (tooltip.styling?.appearance?.cornerRadius?.topLeft ?: 8).dp,
+        topEnd = (tooltip.styling?.appearance?.cornerRadius?.topRight ?: 8).dp,
+        bottomStart = (tooltip.styling?.appearance?.cornerRadius?.bottomLeft ?: 8).dp,
+        bottomEnd = (tooltip.styling?.appearance?.cornerRadius?.bottomRight ?: 8).dp,
     )
 
     // Get padding from appearance
@@ -388,10 +393,10 @@ private fun TextContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
 
     // Use cta.cornerRadius instead of borderRadius
     val ctaCornerRadius = RoundedCornerShape(
-        topStart = (ctaStyling?.cornerRadius?.topLeft ?: 8f).toDp(),
-        topEnd = (ctaStyling?.cornerRadius?.topRight ?: 8f).toDp(),
-        bottomStart = (ctaStyling?.cornerRadius?.bottomLeft ?: 8f).toDp(),
-        bottomEnd = (ctaStyling?.cornerRadius?.bottomRight ?: 8f).toDp(),
+        topStart = (ctaStyling?.cornerRadius?.topLeft ?: 8).dp,
+        topEnd = (ctaStyling?.cornerRadius?.topRight ?: 8).dp,
+        bottomStart = (ctaStyling?.cornerRadius?.bottomLeft ?: 8).dp,
+        bottomEnd = (ctaStyling?.cornerRadius?.bottomRight ?: 8).dp,
     )
     val ctaMargin = ctaStyling?.margin
     val ctaHeight = ctaStyling?.container?.height?.dp
@@ -416,6 +421,8 @@ private fun TextContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
                 shape = cornerRadius
             )
             .clip(cornerRadius)
+            // A tap on the bubble must not reach the backdrop, which would close the tooltip
+            .noRippleClickable(onClick = {})
             .padding(
                 top = paddingTop,
                 bottom = paddingBottom,
@@ -532,6 +539,123 @@ private fun TextContent(tooltip: Tooltip, modifier: Modifier = Modifier) {
             }
         }
     )
+}
+
+/**
+ * Plays the step's audio while its popup is on screen. Leaving composition (dismiss,
+ * CTA, next step, screen change) stops it; the app going to background pauses it.
+ */
+@Composable
+private fun TooltipAudioEffect(tooltip: Tooltip) {
+    val id = tooltip.id ?: return
+    val url = tooltip.audioConfig?.link?.takeIf { it.isNotBlank() } ?: return
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(id, url, lifecycleOwner) {
+        TooltipAudio.start(id, url)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> TooltipAudio.pause()
+                Lifecycle.Event.ON_START -> TooltipAudio.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            TooltipAudio.release(id)
+        }
+    }
+}
+
+/**
+ * One player for all tooltips. The same step can be composed twice at once
+ * (OverlayContainer.Content + TooltipsOnly share the tooltip list), so playback is
+ * ref-counted per step id: it plays once and stops when the last copy leaves.
+ * All calls happen on the main thread (composition / lifecycle callbacks).
+ */
+private object TooltipAudio {
+    private var player: MediaPlayer? = null
+    private var ownerId: String? = null
+    private var refs = 0
+    private var inBackground = false
+    private var resumePending = false
+
+    fun start(id: String, url: String) {
+        if (id == ownerId) {
+            refs++
+            return
+        }
+        stop()
+        ownerId = id
+        refs = 1
+        val mp = MediaPlayer()
+        player = mp
+        mp.apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            setOnPreparedListener {
+                if (inBackground) resumePending = true else it.start()
+            }
+            setOnErrorListener { _, what, extra ->
+                reportFailure(url, "MediaPlayer error what=$what extra=$extra")
+                stop()
+                true
+            }
+            try {
+                setDataSource(url)
+                prepareAsync()
+            } catch (e: Exception) {
+                reportFailure(url, e.message ?: e::class.java.simpleName)
+                stop()
+            }
+        }
+    }
+
+    fun release(id: String) {
+        if (id != ownerId) return
+        if (--refs <= 0) stop()
+    }
+
+    // Only resumes what was actually interrupted, so a finished clip doesn't replay.
+    fun pause() {
+        inBackground = true
+        player?.takeIf { it.isPlaying }?.let {
+            it.pause()
+            resumePending = true
+        }
+    }
+
+    fun resume() {
+        inBackground = false
+        if (resumePending) {
+            resumePending = false
+            player?.start()
+        }
+    }
+
+    private fun stop() {
+        player?.release()
+        player = null
+        ownerId = null
+        refs = 0
+        resumePending = false
+    }
+
+    private fun reportFailure(url: String, message: String) {
+        SdkErrorTracker.onAssetFailed(
+            campaignId = null,
+            campaignType = "TTP",
+            screen = null,
+            assetType = "audio",
+            url = url,
+            message = message
+        )
+    }
 }
 
 private fun parseTextAlign(alignment: String?): TextAlign {

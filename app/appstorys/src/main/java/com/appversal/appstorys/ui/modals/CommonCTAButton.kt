@@ -1,14 +1,17 @@
 package com.appversal.appstorys.ui.modals
 
+import com.appversal.appstorys.AppStorys
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -20,9 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.appversal.appstorys.api.ModalCta
+import com.appversal.appstorys.api.ModalCtaItem
 import com.appversal.appstorys.api.TextStyling
 import com.appversal.appstorys.ui.common_components.CommonText
 import com.appversal.appstorys.ui.common_components.parseColorString
@@ -164,7 +169,7 @@ private fun RowScope.ModalCTAButtonInRow(
                 else -> Modifier.wrapContentWidth()
             }
         )
-        .height(config.height)
+        .heightIn(min = config.height)
         .background(config.backgroundColor, cornerRadius)
         .then(
             if (config.borderWidth.value > 0f) {
@@ -179,6 +184,7 @@ private fun RowScope.ModalCTAButtonInRow(
             indication = null,
             onClick = onClick
         )
+        .padding(horizontal = 8.dp, vertical = 4.dp)
 
     // Row as the button - centers content horizontally and vertically
     Row(
@@ -189,7 +195,8 @@ private fun RowScope.ModalCTAButtonInRow(
         CommonText(
             modifier = Modifier.fillMaxWidth(),
             text = config.text,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             styling = TextStyling(
                 color = config.textColor,
                 fontSize = config.textSize,
@@ -248,7 +255,7 @@ fun ModalCTAButton(
                         else -> Modifier.wrapContentWidth()
                     }
                 )
-                .height(config.height)
+                .heightIn(min = config.height)
                 .background(config.backgroundColor, cornerRadius)
                 .then(
                     if (config.borderWidth.value > 0f) {
@@ -262,14 +269,16 @@ fun ModalCTAButton(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onClick
-                ),
+                )
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             CommonText(
                 modifier = Modifier.fillMaxWidth(),
                 text = config.text,
-                maxLines = 1,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 styling = TextStyling(
                     color = config.textColor,
                     fontSize = config.textSize,
@@ -334,4 +343,44 @@ fun ModalCTARow(
             )
         }
     }
+}
+
+/**
+ * Renders the N-CTA `cta_config` list. "horizontal" puts the first two in one row;
+ * anything else (incl. "vertical" / missing) stacks them, one per row.
+ * The first CTA (lowest order) behaves like the primary, the rest like the secondary.
+ * Returns false when there is nothing to render, so callers fall back to the primary/secondary pair.
+ */
+@Composable
+fun ModalCtaList(
+    items: List<ModalCtaItem>?,
+    layout: String?,
+    onPrimaryCta: ((link: String?) -> Unit)?,
+    onSecondaryCta: ((link: String?) -> Unit)?
+): Boolean {
+    val configs = items.orEmpty()
+        .filter { !it.text.isNullOrBlank() }
+        .sortedBy { it.order ?: Int.MAX_VALUE }
+        .map {
+            createModalCTAButtonConfig(
+                text = it.text!!,
+                styling = it.styling,
+                redirectionUrl = AppStorys.buildRedirectLink(it.redirection)
+            )
+        }
+    if (configs.isEmpty()) return false
+
+    if (layout?.trim().equals("horizontal", ignoreCase = true)) {
+        // ponytail: ModalCTARow takes two, so a horizontal list shows the first 2 only
+        ModalCTARow(configs[0], configs.getOrNull(1), onPrimaryCta, onSecondaryCta)
+    } else {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            configs.forEachIndexed { index, config ->
+                ModalCTAButton(config = config) {
+                    (if (index == 0) onPrimaryCta else onSecondaryCta)?.invoke(config.redirectionUrl)
+                }
+            }
+        }
+    }
+    return true
 }

@@ -1,11 +1,43 @@
 package com.appversal.appstorys.ui.pipvideo
 
 import android.annotation.SuppressLint
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,16 +48,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,11 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -111,22 +134,64 @@ internal fun PipVideo(
     maximiseImageUrl: String? = null,
     minimiseImageUrl: String? = null,
 
-    onClose: () -> Unit,
+    onClose: (isSmallVideo: Boolean) -> Unit,
+    onCloseCta: () -> Unit,
     onButtonClick: (isSmallVideo: Boolean) -> Unit,
     onSmallVideoClick: () -> Unit = {},
-    onExpandClick: () -> Unit = {}
+    onExpandClick: () -> Unit = {},
+    // Back in the app after leaving it from the fullscreen player: open fullscreen again.
+    startExpanded: Boolean = false,
+    onFullScreenChange: (Boolean) -> Unit = {}
 ) {
     var isFullScreen by remember { mutableStateOf(false) }
+    // The small PIP is placed (invisibly) first so the fullscreen player knows where
+    // to shrink to, then fullscreen opens; see the isInitialized branch below.
+    var pendingExpand by remember {
+        mutableStateOf(startExpanded && !fullScreenVideoUri.isNullOrEmpty())
+    }
+    // Fullscreen sound choice. It lives here, not in the dialog, so a mute
+    // survives minimise + re-expand; a new campaign (new video) resets it.
+    var isFullScreenMuted by remember(fullScreenVideoUri) { mutableStateOf(false) }
     val isAppVisible by AppStorys._isVisible.collectAsStateWithLifecycle()
+
+    // Small-PIP placement lives out here, not in its branch: the small player leaves
+    // composition while fullscreen is open, and this way it comes back where the user
+    // left it, and the fullscreen player knows which rect to grow from / shrink into.
+    var pipSize by remember { mutableStateOf(IntSize(0, 0)) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var isInitialized by remember { mutableStateOf(false) }
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    // The small player lives as long as the PIP, not its branch: while fullscreen is
+    // open (or the PIP is hidden) it is only paused, so it resumes from the same frame
+    // instead of being released and reloaded. Its sound choice survives too.
+    var isMuted by remember { mutableStateOf(false) }
+    val isSmallPipShown =
+        !(isFullScreen && !fullScreenVideoUri.isNullOrEmpty()) && isAppVisible && !pendingExpand
+    val pipPlayer = player(videoUri, !isMuted, active = isSmallPipShown)
+    // Back from fullscreen, the small video restarts from the beginning (fullscreen
+    // always opens on a fresh player, so it starts at 0 too).
+    LaunchedEffect(isFullScreen) {
+        if (!isFullScreen) pipPlayer.seekTo(0)
+        if (!pendingExpand) onFullScreenChange(isFullScreen)
+    }
 
     when {
         isFullScreen && !fullScreenVideoUri.isNullOrEmpty() ->
             FullScreenVideoDialog(
                 videoUri = fullScreenVideoUri,
+                // ponytail: window coords; assumes the host activity window sits at the
+                // screen origin like the fullscreen dialog (not so in freeform/split-screen).
+                minimizedBounds = Rect(
+                    overlayOrigin + Offset(offsetX, offsetY),
+                    pipSize.toSize()
+                ),
                 onDismiss = {
                     isFullScreen = false
                 },
-                onClose = onClose,
+                onClose = { onClose(false) },
+                onCloseCta = onCloseCta,
                 button_text = button_text,
                 link = link,
                 pipStyling = pipStyling,
@@ -139,18 +204,14 @@ internal fun PipVideo(
                 unmuteButtonImageUrl = unmuteButtonImageUrl,
                 maximiseImageUrl = maximiseImageUrl,
                 minimiseImageUrl = minimiseImageUrl,
-                onButtonClick = onButtonClick
+                onButtonClick = onButtonClick,
+                initialMuted = isFullScreenMuted,
+                onMuteChanged = { isFullScreenMuted = it }
             )
 
         isAppVisible -> {
-            val density = LocalDensity.current.density
-            val configuration = LocalConfiguration.current
-
-            val screenWidth = configuration.screenWidthDp * density
-            val screenHeight = configuration.screenHeightDp * density
-
-            val boundaryPadding = 12.dp
-            val boundaryPaddingPx = with(LocalDensity.current) { boundaryPadding.toPx() }
+            // Left/right gap is fixed; top/bottom come only from the dashboard (pipTopPadding/pipBottomPadding).
+            val sideGutterPx = with(LocalDensity.current) { 12.dp.toPx() }
 
             // Determine initial muted state from backend configuration
             // defaultSound = "yes" means unmuted, "no" or null means muted
@@ -159,13 +220,6 @@ internal fun PipVideo(
                 "no" -> true    // muted
                 else -> false    // default to muted if not specified
             }
-            var isMuted by remember { mutableStateOf(false) }
-            var pipSize by remember { mutableStateOf(IntSize(0, 0)) }
-            var offsetX by remember { mutableFloatStateOf(0f) }
-            var offsetY by remember { mutableFloatStateOf(0f) }
-            var isInitialized by remember { mutableStateOf(false) }
-
-            val pipPlayer = player(videoUri, !isMuted)
 
             // Helper function to parse JsonElement to Float
             fun parseJsonPadding(jsonElement: kotlinx.serialization.json.JsonElement?): Float? {
@@ -185,11 +239,25 @@ internal fun PipVideo(
                 (parseJsonPadding(pipStyling?.pipTopPadding)?.dp?.plus(topPadding) ?: topPadding).toPx()
             }
 
-            Box(
-                modifier = Modifier.fillMaxSize(),
+            // Measure the overlay box we actually draw in (already inset by the system bars),
+            // not the screen, so the margins are measured from its real edges.
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { overlayOrigin = it.positionInWindow() },
                 content = {
-                    when (isInitialized) {
-                        true -> Card(
+                    val screenWidth = constraints.maxWidth.toFloat()
+                    val screenHeight = constraints.maxHeight.toFloat()
+                    when {
+                        isInitialized && pendingExpand -> LaunchedEffect(Unit) {
+                            pendingExpand = false
+                            isFullScreen = true
+                        }
+
+                        // Not a Card: that would cut the control icons at the rounded corners.
+                        // The shadow (which also rounds) goes on the video, never on this box:
+                        // Compose 1.7 clips any layer with elevation, even with clip = false.
+                        isInitialized -> Box(
                             modifier = Modifier
                                 .offset {
                                     IntOffset(
@@ -205,9 +273,8 @@ internal fun PipVideo(
                                     if (!fullScreenVideoUri.isNullOrEmpty()) {
                                         onExpandClick(); isFullScreen = true; pipPlayer.pause()
                                     } else if (!link.isNullOrEmpty()) {
-                                        if (AppStorys.isValidUrl(link)) AppStorys.openUrl(link)
-                                        else AppStorys.navigateToScreen(link)
                                         onSmallVideoClick()
+                                        AppStorys.handleNavigation(link, onClose = onCloseCta)
                                     }
                                 }
                                 .then(
@@ -216,12 +283,12 @@ internal fun PipVideo(
                                             detectDragGestures { change, dragAmount ->
                                                 change.consume()
                                                 offsetX = (offsetX + dragAmount.x).coerceIn(
-                                                    boundaryPaddingPx,
-                                                    screenWidth - pipSize.width - boundaryPaddingPx
+                                                    sideGutterPx,
+                                                    screenWidth - pipSize.width - sideGutterPx
                                                 )
                                                 offsetY = (offsetY + dragAmount.y).coerceIn(
-                                                    boundaryPaddingPx + topPaddingPx,
-                                                    screenHeight - pipSize.height - boundaryPaddingPx - bottomPaddingPx
+                                                    topPaddingPx,
+                                                    screenHeight - pipSize.height - bottomPaddingPx
                                                 )
                                             }
                                         }
@@ -229,59 +296,55 @@ internal fun PipVideo(
                                         Modifier
                                     }
                                 ),
-                            shape = RoundedCornerShape(12.dp),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
                             content = {
-                                Box(modifier = Modifier.background(Color.Black)) {
-                                    PipPlayerView(
-                                        exoPlayer = pipPlayer,
-                                        pipStyling = pipStyling,
-                                        modifier = Modifier.fillMaxSize()
+                                PipPlayerView(
+                                    exoPlayer = pipPlayer,
+                                    pipStyling = pipStyling,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .shadow(6.dp, RoundedCornerShape(12.dp))
+                                        .background(Color.Black)
+                                )
+
+                                // Only show cross button if enabled (default to true if not specified)
+                                val isCrossButtonEnabled = pipStyling?.crossButton?.enabled ?: true
+                                if (isCrossButtonEnabled) {
+                                    CrossButton(
+                                        modifier = Modifier.align(Alignment.TopEnd),
+                                        config = crossButtonConfig,
+                                        onClose = { onClose(true) }
                                     )
+                                }
 
-                                    // Only show cross button if enabled (default to true if not specified)
-                                    val isCrossButtonEnabled = pipStyling?.crossButton?.enabled ?: true
-                                    if (isCrossButtonEnabled) {
-                                        CrossButton(
-                                            modifier = Modifier.align(Alignment.TopEnd),
-                                            config = crossButtonConfig,
-                                            onClose = onClose
-                                        )
-                                    }
+                                // Only show mute/unmute button if enabled (default to true if not specified)
+                                val isSoundToggleEnabled = pipStyling?.soundToggle?.enabled ?: true
+                                if (isSoundToggleEnabled) {
+                                    SoundToggleButton(
+                                        modifier = Modifier.align(Alignment.TopStart),
+                                        muteConfig = muteButtonConfig,
+                                        unmuteConfig = unmuteButtonConfig,
+                                        isMuted = !isMuted,
+                                        onToggle = { isMuted = !isMuted }
+                                    )
+                                }
 
-                                    // Only show mute/unmute button if enabled (default to true if not specified)
-                                    val isSoundToggleEnabled = pipStyling?.soundToggle?.enabled ?: true
-                                    if (isSoundToggleEnabled) {
-                                        SoundToggleButton(
-                                            modifier = Modifier.align(Alignment.TopStart),
-                                            muteConfig = muteButtonConfig,
-                                            unmuteConfig = unmuteButtonConfig,
-                                            isMuted = !isMuted,
-                                            onToggle = { isMuted = !isMuted }
-                                        )
-                                    }
+                                // Only show expand button if enabled (default to true if not specified)
+                                val isExpandControlsEnabled = pipStyling?.expandControls?.enabled ?: true
+                                if (!fullScreenVideoUri.isNullOrEmpty() && isExpandControlsEnabled) {
 
-                                    // Only show expand button if enabled (default to true if not specified)
-                                    val isExpandControlsEnabled = pipStyling?.expandControls?.enabled ?: true
-                                    if (!fullScreenVideoUri.isNullOrEmpty() && isExpandControlsEnabled) {
-
-                                        ExpandButton(
-                                            modifier = Modifier.align(Alignment.BottomEnd),
-                                            maximiseConfig = maximiseButtonConfig
-                                                ?: ExpandButtonConfig(),
-                                            minimiseConfig = minimiseButtonConfig
-                                                ?: ExpandButtonConfig(),
-                                            isExpanded = false,
-                                            onToggle = {
-                                                onExpandClick()
-                                                isFullScreen = true
-                                                pipPlayer.pause()
-                                            }
-                                        )
-
-
-
-                                    }
+                                    ExpandButton(
+                                        modifier = Modifier.align(Alignment.BottomEnd),
+                                        maximiseConfig = maximiseButtonConfig
+                                            ?: ExpandButtonConfig(),
+                                        minimiseConfig = minimiseButtonConfig
+                                            ?: ExpandButtonConfig(),
+                                        isExpanded = false,
+                                        onToggle = {
+                                            onExpandClick()
+                                            isFullScreen = true
+                                            pipPlayer.pause()
+                                        }
+                                    )
                                 }
                             }
                         )
@@ -293,12 +356,11 @@ internal fun PipVideo(
                                     pipSize = coordinates.size
 
                                     offsetX = if (position == "left") {
-                                        boundaryPaddingPx
+                                        sideGutterPx
                                     } else {
-                                        screenWidth - pipSize.width - boundaryPaddingPx
+                                        screenWidth - pipSize.width - sideGutterPx
                                     }
-                                    offsetY =
-                                        screenHeight - pipSize.height - boundaryPaddingPx - bottomPaddingPx
+                                    offsetY = screenHeight - pipSize.height - bottomPaddingPx
                                     isInitialized = true
                                 }
                                 .alpha(0f)
@@ -323,6 +385,18 @@ fun PipPlayerView(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // Observational only — playback behaviour is untouched.
+                com.appversal.appstorys.utils.SdkErrorTracker.onAssetFailed(
+                    campaignId = null,
+                    campaignType = "PIP",
+                    screen = null,
+                    assetType = "video",
+                    url = null,
+                    message = error.message ?: error.errorCodeName
+                )
+            }
+
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     videoAspectRatio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
@@ -399,10 +473,11 @@ fun PipPlayerView(
     }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullScreenVideoDialog(
     videoUri: String,
+    /** The small PIP's rect in window px: the player grows out of it and shrinks back into it. */
+    minimizedBounds: Rect,
     onDismiss: () -> Unit,
     button_text: String?,
     link: String?,
@@ -420,7 +495,10 @@ fun FullScreenVideoDialog(
     unmuteButtonConfig: SoundToggleButtonConfig = SoundToggleButtonConfig(),
 
     onClose: () -> Unit,
-    onButtonClick: (isSmallVideo: Boolean) -> Unit
+    onCloseCta: () -> Unit,
+    onButtonClick: (isSmallVideo: Boolean) -> Unit,
+    initialMuted: Boolean = false,
+    onMuteChanged: (Boolean) -> Unit = {}
 ) {
     // Determine initial muted state from backend configuration
     // defaultSound = "yes" means unmuted, "no" or null means muted
@@ -429,17 +507,38 @@ fun FullScreenVideoDialog(
         "no" -> true    // muted
         else -> false   // default to unmuted for fullscreen (better UX)
     }
-    var isMuted by remember { mutableStateOf(false) }
+    // First expand opens with sound; later expands keep the user's last choice.
+    var isMuted by remember { mutableStateOf(initialMuted) }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val player = player(videoUri, isMuted)
-    val onHide = remember {
-        { action: () -> Unit ->
+
+    // 0 = fullscreen, 1 = sitting exactly on the small PIP. Starts at 1 so opening
+    // grows the player out of the small PIP. Read only in layout/draw lambdas, so
+    // animating it re-lays out the player without recomposing.
+    val shrink = remember { Animatable(1f) }
+    var minimising by remember { mutableStateOf(false) }
+    // Minimise button, drag-down and Back all shrink onto the small PIP, then hand over.
+    val minimise: () -> Unit = {
+        if (!minimising) {
+            minimising = true
             scope.launch {
-                sheetState.hide()
-                action()
+                shrink.animateTo(1f, tween(250))
+                onDismiss()
             }
+        }
+    }
+    LaunchedEffect(Unit) { shrink.animateTo(0f, tween(250)) }
+
+    val density = LocalDensity.current
+    // Drag distance that takes the player all the way down: its top edge then tracks
+    // the finger onto the small PIP's top edge.
+    val travel = maxOf(minimizedBounds.top, with(density) { 200.dp.toPx() })
+    val minimiseDragPx = with(density) { 100.dp.toPx() }
+    val minimiseVelocity = with(density) { 300.dp.toPx() }
+    val dragState = rememberDraggableState { delta ->
+        if (!minimising) {
+            scope.launch { shrink.snapTo((shrink.value + delta / travel).coerceIn(0f, 1f)) }
         }
     }
 
@@ -451,30 +550,125 @@ fun FullScreenVideoDialog(
         }
     }
 
-    LaunchedEffect(sheetState.targetValue) {
-        when (sheetState.targetValue) {
-            SheetValue.Hidden -> player.pause()
-            else -> player.play()
+    Dialog(
+        onDismissRequest = minimise, // Back
+        properties = DialogProperties(
+            dismissOnClickOutside = false,
+            // Same full-screen window setup as SurveyBottomSheet: true here, because
+            // false pins the window to the bar-less screen height; it is forced to
+            // MATCH_PARENT below instead.
+            usePlatformDefaultWidth = true,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogView = LocalView.current
+        val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { window ->
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                window.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                // The dim is drawn below instead, so it can clear as the player shrinks.
+                window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                        WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                        WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                )
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    window.attributes.layoutInDisplayCutoutMode !=
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                ) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    window.attributes.fitInsetsTypes != 0
+                ) {
+                    window.attributes = window.attributes.apply { fitInsetsTypes = 0 }
+                }
+                WindowCompat.getInsetsController(window, dialogView).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
+            }
         }
-    }
 
-    ModalBottomSheet(
-        modifier = Modifier
-            .fillMaxSize(),
-        shape = RectangleShape,
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color.Black,
-        contentColor = Color.White,
-        dragHandle = null,
-        content = {
-            // Check enabled flags for each control
-            val isExpandControlsEnabled = pipStyling?.expandControls?.enabled ?: true
-            val isSoundToggleEnabled = pipStyling?.soundToggle?.enabled ?: true
-            val isCrossButtonEnabled = pipStyling?.crossButton?.enabled ?: true
+        // Check enabled flags for each control
+        val isExpandControlsEnabled = pipStyling?.expandControls?.enabled ?: true
+        val isSoundToggleEnabled = pipStyling?.soundToggle?.enabled ?: true
+        val isCrossButtonEnabled = pipStyling?.crossButton?.enabled ?: true
+        val barInsets = WindowInsets.statusBars.union(WindowInsets.navigationBars)
 
+        Box(modifier = Modifier.fillMaxSize()) {
+            // The host dims behind the player and clears as it shrinks.
             Box(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind { drawRect(Color.Black, alpha = 0.6f * (1f - shrink.value)) }
+            )
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // The player's rect: fullscreen → small PIP as shrink goes 0 → 1.
+                    .layout { measurable, constraints ->
+                        val full = Rect(
+                            0f, 0f,
+                            constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()
+                        )
+                        val r = lerp(full, minimizedBounds, shrink.value)
+                        val placeable = measurable.measure(
+                            Constraints.fixed(
+                                r.width.roundToInt().coerceAtLeast(0),
+                                r.height.roundToInt().coerceAtLeast(0)
+                            )
+                        )
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.place(r.left.roundToInt(), r.top.roundToInt())
+                        }
+                    }
+                    .graphicsLayer {
+                        clip = true
+                        // 12.dp = the small PIP card's corner radius.
+                        shape = RoundedCornerShape(12.dp.toPx() * shrink.value)
+                    }
+                    .background(Color.Black)
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { velocity ->
+                            if (!minimising) {
+                                if (shrink.value * travel > minimiseDragPx ||
+                                    velocity > minimiseVelocity
+                                ) {
+                                    minimise()
+                                } else {
+                                    shrink.animateTo(0f, tween(250))
+                                }
+                            }
+                        }
+                    )
+                    // System-bar padding, shrinking away with the player.
+                    .layout { measurable, constraints ->
+                        val k = 1f - shrink.value
+                        val left = (barInsets.getLeft(this, layoutDirection) * k).roundToInt()
+                        val top = (barInsets.getTop(this) * k).roundToInt()
+                        val right = (barInsets.getRight(this, layoutDirection) * k).roundToInt()
+                        val bottom = (barInsets.getBottom(this) * k).roundToInt()
+                        val placeable =
+                            measurable.measure(constraints.offset(-(left + right), -(top + bottom)))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.place(left, top)
+                        }
+                    },
                 contentAlignment = Alignment.Center,
                 content = {
                     PipPlayerView(
@@ -482,6 +676,15 @@ fun FullScreenVideoDialog(
                         pipStyling = pipStyling,
                         modifier = Modifier.fillMaxWidth(),
                     )
+
+                    // Controls fade out early in the shrink.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (1f - shrink.value * 3f).coerceIn(0f, 1f)
+                            }
+                    ) {
 
                     // Minimize button (top-left) - using ExpandButton component
                     // Only show if expand controls are enabled
@@ -511,7 +714,7 @@ fun FullScreenVideoDialog(
                             minimiseConfig = fullscreenMinimiseConfig,
                             isExpanded = true,
                             onToggle = {
-                                onHide(onDismiss)
+                                minimise()
                             }
                         )
                     }
@@ -544,7 +747,10 @@ fun FullScreenVideoDialog(
                                         marginStart = 0.dp
                                     ),
                                     isMuted = isMuted,
-                                    onToggle = { isMuted = !isMuted }
+                                    onToggle = {
+                                        isMuted = !isMuted
+                                        onMuteChanged(isMuted)
+                                    }
                                 )
 
                                 Spacer(Modifier.width(12.dp))
@@ -561,7 +767,7 @@ fun FullScreenVideoDialog(
                                         marginEnd = 0.dp
                                     ),
                                     onClose = {
-                                        onHide(onClose)
+                                        onClose()
                                     }
                                 )
                             }
@@ -632,26 +838,28 @@ fun FullScreenVideoDialog(
                                 .zIndex(10f),
                             config = ctaButtonConfig,
                             onClick = {
-                                if (AppStorys.isValidUrl(link)) {
-                                    AppStorys.openUrl(link)
-                                } else {
-                                    AppStorys.navigateToScreen(link)
-                                }
                                 onButtonClick(false)
+                                // Close, or a link to a viaAppStorys campaign, closes the PIP first
+                                AppStorys.handleNavigation(link, onClose = onCloseCta)
                             }
                         )
                     }
+                    } // controls
                 }
             )
+            } // CompositionLocalProvider
         }
-    )
+    }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun player(videoUri: String, muted: Boolean): ExoPlayer {
+private fun player(videoUri: String, muted: Boolean, active: Boolean = true): ExoPlayer {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    // Inactive = kept but paused (the small PIP behind fullscreen); app resume must not
+    // restart it either.
+    val isActive by rememberUpdatedState(active)
 
     val pipPlayer = remember {
         ExoPlayer.Builder(context)
@@ -675,7 +883,7 @@ private fun player(videoUri: String, muted: Boolean): ExoPlayer {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> pipPlayer.play()
+                Lifecycle.Event.ON_RESUME -> if (isActive) pipPlayer.play()
 
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> pipPlayer.pause()
 
@@ -692,6 +900,10 @@ private fun player(videoUri: String, muted: Boolean): ExoPlayer {
 
     LaunchedEffect(muted) {
         pipPlayer.volume = if (muted) 0f else 1.0f
+    }
+
+    LaunchedEffect(active) {
+        if (active) pipPlayer.play() else pipPlayer.pause()
     }
 
     return pipPlayer

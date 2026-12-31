@@ -175,13 +175,13 @@ class OverlayLayoutView @JvmOverloads constructor(
             val rect = android.graphics.Rect()
             val globallyVisible = view.getGlobalVisibleRect(rect)
 
-            Log.e(
-                "TooltipDebug",
-                "[$target] w=${view.width} h=${view.height} " +
-                        "screenX=${loc[0]} screenY=${loc[1]} " +
-                        "isShown=${view.isShown} visibility=${view.visibility} " +
-                        "globallyVisible=$globallyVisible visibleRect=$rect"
-            )
+//            Log.e(
+//                "TooltipDebug",
+//                "[$target] w=${view.width} h=${view.height} " +
+//                        "screenX=${loc[0]} screenY=${loc[1]} " +
+//                        "isShown=${view.isShown} visibility=${view.visibility} " +
+//                        "globallyVisible=$globallyVisible visibleRect=$rect"
+//            )
 
             if (view.width <= 0 || view.height <= 0) {
                 Log.e(
@@ -191,15 +191,18 @@ class OverlayLayoutView @JvmOverloads constructor(
                 return
             }
 
-            if (!globallyVisible || rect.width() == 0 || rect.height() == 0) {
+            // getGlobalVisibleRect is clipped by scroll parents/screen: only fully visible
+            // (rect == view size) counts. Otherwise drop the constraint so the tooltip waits.
+            if (!globallyVisible || rect.width() < view.width || rect.height() < view.height) {
                 Log.e(
                     "TooltipDebug",
-                    "[$target] Skipping — not globally visible yet"
+                    "[$target] Skipping — not 100% visible yet"
                 )
+                OverlayContainer.removeConstraint(target)
                 return
             }
 
-            Log.e("TooltipDebug", "[$target] Registering constraint ✓")
+//            Log.e("TooltipDebug", "[$target] Registering constraint ✓")
             OverlayContainer.addViewConstraint(target, view)
         }
 

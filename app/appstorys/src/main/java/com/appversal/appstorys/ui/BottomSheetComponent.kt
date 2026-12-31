@@ -1,6 +1,7 @@
 package com.appversal.appstorys.ui
 
 import android.util.Log
+import com.appversal.appstorys.utils.GifImageLoader
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,9 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,11 +37,8 @@ import androidx.compose.ui.text.googlefonts.GoogleFont
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
-import coil.ImageLoader
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.airbnb.lottie.compose.LottieAnimation
@@ -56,45 +51,53 @@ import com.appversal.appstorys.api.BottomSheetElement
 import com.appversal.appstorys.api.TextStyling
 import com.appversal.appstorys.ui.common_components.CommonText
 import com.appversal.appstorys.ui.common_components.CrossButton
+import com.appversal.appstorys.ui.common_components.InPageBottomSheet
 import com.appversal.appstorys.ui.common_components.createCrossButtonConfig
 import com.appversal.appstorys.utils.asInt
 import com.appversal.appstorys.utils.isGifUrl
 import com.appversal.appstorys.utils.isLottieUrl
-import android.os.Build.VERSION.SDK_INT
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import coil.size.Dimension
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BottomSheetComponent(
     onClick: (String?) -> Unit = { _ -> },
     onDismissRequest: () -> Unit,
+    onShown: () -> Unit = {},
     bottomSheetDetails: BottomSheetDetails,
 ) {
     val elements = bottomSheetDetails.elements?.sortedBy { it.order } ?: emptyList()
     val imageElement = elements.firstOrNull { it.type == "image" }
 
-    var imageActive by remember(imageElement) { mutableStateOf(imageElement != null) }
-
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-    )
-
-    LaunchedEffect(imageActive) {
-        if (imageActive) {
-            sheetState.show()
-        } else {
-            sheetState.hide()
-        }
+    // Whether the sheet still has something to show when its image fails to load.
+    val hasTextOrCta = elements.any {
+        it.type == "cta" || (it.type == "body" &&
+                (!it.titleText.isNullOrBlank() || !it.descriptionText.isNullOrBlank()))
     }
+
+    var sheetReady by remember(imageElement) { mutableStateOf(imageElement == null) }
 
     // Parse corner radius - now it's a CornerRadius object
     val topLeftRadius = (bottomSheetDetails.cornerRadius?.topLeft ?: 16).dp
     val topRightRadius = (bottomSheetDetails.cornerRadius?.topRight ?: 16).dp
 
-    val onImageState = remember {
-        { state: AsyncImagePainter.State ->
-            imageActive = state is AsyncImagePainter.State.Success
-        }
+    // Every media branch (image, GIF, Lottie) reports here once it has loaded or failed; the
+    // sheet and its ✕ wait for it. A failed image still opens the sheet if there is text or a CTA.
+    val onImageResult: (Boolean) -> Unit = { loaded ->
+        if (loaded || hasTextOrCta) sheetReady = true
     }
+
+    LaunchedEffect(sheetReady) { if (sheetReady) onShown() }
 
     // Parse backdrop color and opacity from backend
     val backdropColor = try {
@@ -106,26 +109,138 @@ internal fun BottomSheetComponent(
     val backdropOpacity = (bottomSheetDetails.backdropOpacity?.asInt(50)?.toFloat() ?: 50f) / 100f
 
 
-    ModalBottomSheet(
+    // In the host window, not a ModalBottomSheet window, so campaigns above it in the z-order
+    // (milestone, scratch card, spin wheel, modal) cover it whichever opens first.
+    InPageBottomSheet(
         onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(0.dp), // disable sheet clipping
-        containerColor = Color.Transparent, // Use backend background color (transparent for imageOnly)
         scrimColor = backdropColor.copy(alpha = backdropOpacity), // Apply backdrop with opacity
-        dragHandle = null,
-        sheetState = sheetState,
+        show = sheetReady, // slides up once the media has loaded or failed
         content = {
             Box(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.systemBars),
                 content = {
 
 
                     // Check the common enabled field first, then fall back to legacy enableCrossButton string
                     // Prioritize root-level crossButton (new backend format) over styling.crossButton
-                    val crossButton = bottomSheetDetails.crossButton ?: bottomSheetDetails.styling?.crossButton
+                    val crossButton =
+                        bottomSheetDetails.crossButton ?: bottomSheetDetails.styling?.crossButton
                     val crossEnabled = crossButton?.enabled
-                        ?: (bottomSheetDetails.enableCrossButton?.trim()?.equals("true", true) ?: true)
+                        ?: (bottomSheetDetails.enableCrossButton?.trim()?.equals("true", true)
+                            ?: true)
 
-                    if (crossEnabled) {
+                    val hasOverlayButton = imageElement?.overlayButton == true
+
+//                    val navBarBottomPadding = WindowInsets.navigationBars
+//                        .asPaddingValues()
+//                        .calculateBottomPadding()
+
+                    if (imageElement != null && hasOverlayButton) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = topLeftRadius,
+                                        topEnd = topRightRadius
+                                    )
+                                )
+                        ) {
+                            ImageElement(imageElement, onClick = onClick, onResult = onImageResult)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .then(
+                                if (hasOverlayButton) Modifier
+                                else Modifier.clip(
+                                    RoundedCornerShape(
+                                        topStart = topLeftRadius,
+                                        topEnd = topRightRadius
+                                    )
+                                )
+                            )
+                            .then(
+                                when (hasOverlayButton) {
+                                    true -> Modifier.align(Alignment.BottomCenter)
+                                    else -> Modifier
+                                }
+                            )
+                            .fillMaxWidth()
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        content = {
+                            // Render elements in order, excluding overlay images
+                            elements.forEach { element ->
+                                when (element.type) {
+                                    "image" -> {
+                                        // Only render image here if it's not an overlay
+                                        if (!hasOverlayButton) {
+                                            ImageElement(element, onClick, onImageResult)
+                                        }
+                                    }
+
+                                    "body" -> {
+                                        BodyElement(element)
+                                    }
+
+                                    "cta" -> {
+                                        // Check if this is part of a left/right pair
+                                        val allCTAs = elements.filter { it.type == "cta" }
+                                        val leftCTA = allCTAs.firstOrNull { it.position == "left" }
+                                        val rightCTA =
+                                            allCTAs.firstOrNull { it.position == "right" }
+
+                                        // If this is the first left or right CTA and both exist, render them together
+                                        if ((element == leftCTA || element == rightCTA) && leftCTA != null && rightCTA != null) {
+                                            if (element == leftCTA) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    content = {
+                                                        Box(
+                                                            modifier = Modifier.weight(1f),
+                                                            content = {
+                                                                CTAElement(leftCTA) {
+                                                                    onClick(
+                                                                        leftCTA.ctaLink
+                                                                    )
+                                                                }
+                                                            }
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier.weight(1f),
+                                                            content = {
+                                                                CTAElement(rightCTA) {
+                                                                    onClick(
+                                                                        rightCTA.ctaLink
+                                                                    )
+                                                                }
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            // Skip rendering the second CTA of the pair (rightCTA when we already rendered both)
+                                        } else if (element.position != "left" && element.position != "right") {
+                                            // Render center or no-position CTAs normally
+                                            CTAElement(element) { onClick(element.ctaLink) }
+                                        } else if ((element.position == "left" && rightCTA == null) ||
+                                            (element.position == "right" && leftCTA == null)
+                                        ) {
+                                            // Render single left or right CTA
+                                            CTAElement(element) { onClick(element.ctaLink) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+
+                    if (crossEnabled && sheetReady) {
                         // Get cross button config with support for new backend format
                         val crossColors = crossButton?.color ?: crossButton?.colors
                         val crossImageUrl = crossButton?.image
@@ -144,83 +259,6 @@ internal fun BottomSheetComponent(
                             onClose = onDismissRequest
                         )
                     }
-
-                    val hasOverlayButton = imageElement?.overlayButton == true
-
-                    if (imageElement != null && hasOverlayButton) {
-                        ImageElement(imageElement, onClick = onClick, onState = onImageState)
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .clip(
-                                RoundedCornerShape(
-                                    topStart = topLeftRadius,
-                                    topEnd = topRightRadius
-                                )
-                            )
-                            .then(
-                                when (hasOverlayButton) {
-                                    true -> Modifier.align(Alignment.BottomCenter)
-                                    else -> Modifier
-                                }
-                            )
-                            .fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        content = {
-                            // Render elements in order, excluding overlay images
-                            elements.forEach { element ->
-                                when (element.type) {
-                                    "image" -> {
-                                        // Only render image here if it's not an overlay
-                                        if (!hasOverlayButton) {
-                                            ImageElement(element, onClick, onImageState)
-                                        }
-                                    }
-                                    "body" -> {
-                                        BodyElement(element)
-                                    }
-                                    "cta" -> {
-                                        // Check if this is part of a left/right pair
-                                        val allCTAs = elements.filter { it.type == "cta" }
-                                        val leftCTA = allCTAs.firstOrNull { it.position == "left" }
-                                        val rightCTA = allCTAs.firstOrNull { it.position == "right" }
-
-                                        // If this is the first left or right CTA and both exist, render them together
-                                        if ((element == leftCTA || element == rightCTA) && leftCTA != null && rightCTA != null) {
-                                            if (element == leftCTA) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    content = {
-                                                        Box(
-                                                            modifier = Modifier.weight(1f),
-                                                            content = {
-                                                                CTAElement(leftCTA) { onClick(leftCTA.ctaLink) }
-                                                            }
-                                                        )
-                                                        Box(
-                                                            modifier = Modifier.weight(1f),
-                                                            content = {
-                                                                CTAElement(rightCTA) { onClick(rightCTA.ctaLink) }
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                            // Skip rendering the second CTA of the pair (rightCTA when we already rendered both)
-                                        } else if (element.position != "left" && element.position != "right") {
-                                            // Render center or no-position CTAs normally
-                                            CTAElement(element) { onClick(element.ctaLink) }
-                                        } else if ((element.position == "left" && rightCTA == null) ||
-                                                   (element.position == "right" && leftCTA == null)) {
-                                            // Render single left or right CTA
-                                            CTAElement(element) { onClick(element.ctaLink) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    )
                 }
             )
         }
@@ -231,8 +269,15 @@ internal fun BottomSheetComponent(
 private fun ImageElement(
     element: BottomSheetElement,
     onClick: (String?) -> Unit = { _ -> },
-    onState: (AsyncImagePainter.State) -> Unit = { _ -> }
+    onResult: (loaded: Boolean) -> Unit = { _ -> }
 ) {
+    val onPainterState: (AsyncImagePainter.State) -> Unit = {
+        when (it) {
+            is AsyncImagePainter.State.Success -> onResult(true)
+            is AsyncImagePainter.State.Error -> onResult(false)
+            else -> Unit
+        }
+    }
     val paddingLeft = element.paddingLeft?.dp ?: 0.dp
     val paddingRight = element.paddingRight?.dp ?: 0.dp
     val paddingTop = element.paddingTop?.dp ?: 0.dp
@@ -260,36 +305,49 @@ private fun ImageElement(
             else -> Alignment.Center
         },
         content = {
-            if(isLottieUrl(element.url.orEmpty())){
-                val composition by rememberLottieComposition(
+            if (isLottieUrl(element.url.orEmpty())) {
+                val lottieResult = rememberLottieComposition(
                     spec = LottieCompositionSpec.Url(element.url.orEmpty())
                 )
+                val composition by lottieResult
+                val lottieAspectRatio = composition?.bounds?.let { bounds ->
+                    if (bounds.height() > 0) {
+                        bounds.width().toFloat() / bounds.height().toFloat()
+                    } else {
+                        null
+                    }
+                }
+                LaunchedEffect(composition, lottieResult.isFailure) {
+                    if (composition != null) onResult(true)
+                    else if (lottieResult.isFailure) onResult(false)
+                }
                 LottieAnimation(
                     composition = composition,
                     iterations = LottieConstants.IterateForever,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(
-                            topStart = (element.cornerRadius?.topLeft ?: 0).dp,
-                            topEnd = (element.cornerRadius?.topRight ?: 0).dp,
-                            bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
-                            bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
-                        )),
+                        .then(
+                            if (lottieAspectRatio != null) {
+                                Modifier.aspectRatio(lottieAspectRatio)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = (element.cornerRadius?.topLeft ?: 0).dp,
+                                topEnd = (element.cornerRadius?.topRight ?: 0).dp,
+                                bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
+                                bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
+                            )
+                        ),
                     contentScale = ContentScale.FillWidth
                 )
-            } else if(isGifUrl(element.url.orEmpty())){
+            } else if (isGifUrl(element.url.orEmpty())) {
 
                 val imageUrl = element.url
 
-                val imageLoader = ImageLoader.Builder(LocalContext.current)
-                    .components {
-                        if (SDK_INT >= 28) {
-                            add(ImageDecoderDecoder.Factory())
-                        } else {
-                            add(GifDecoder.Factory())
-                        }
-                    }
-                    .build()
+                val imageLoader = GifImageLoader.get(LocalContext.current)
 
                 val painter = rememberAsyncImagePainter(
                     ImageRequest.Builder(LocalContext.current)
@@ -301,7 +359,8 @@ private fun ImageElement(
                         .crossfade(true)
                         .apply { size(coil.size.Size.ORIGINAL) }
                         .build(),
-                    imageLoader = imageLoader
+                    imageLoader = imageLoader,
+                    onState = onPainterState
                 )
 
                 Image(
@@ -309,26 +368,40 @@ private fun ImageElement(
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(
-                            topStart = (element.cornerRadius?.topLeft ?: 0).dp,
-                            topEnd = (element.cornerRadius?.topRight ?: 0).dp,
-                            bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
-                            bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
-                        )),
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = (element.cornerRadius?.topLeft ?: 0).dp,
+                                topEnd = (element.cornerRadius?.topRight ?: 0).dp,
+                                bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
+                                bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
+                            )
+                        ),
                     contentScale = ContentScale.FillWidth
                 )
             } else {
+                val widthPx = with(LocalDensity.current) {
+                    LocalConfiguration.current.screenWidthDp.dp.roundToPx()
+                }
                 Image(
-                    painter = rememberAsyncImagePainter(element.url, onState = onState),
+                    painter = rememberAsyncImagePainter(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(element.url)
+                            .size(coil.size.Size(Dimension.Pixels(widthPx), Dimension.Undefined))
+                            .crossfade(true)
+                            .build(),
+                        onState = onPainterState
+                    ),
                     contentDescription = "Image",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(
-                            topStart = (element.cornerRadius?.topLeft ?: 0).dp,
-                            topEnd = (element.cornerRadius?.topRight ?: 0).dp,
-                            bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
-                            bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
-                        )),
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = (element.cornerRadius?.topLeft ?: 0).dp,
+                                topEnd = (element.cornerRadius?.topRight ?: 0).dp,
+                                bottomEnd = (element.cornerRadius?.bottomRight ?: 0).dp,
+                                bottomStart = (element.cornerRadius?.bottomLeft ?: 0).dp
+                            )
+                        ),
                     contentScale = ContentScale.FillWidth
                 )
             }
@@ -338,14 +411,13 @@ private fun ImageElement(
 
 @Composable
 private fun BodyElement(element: BottomSheetElement) {
-    val paddingLeft = element.marginLeft?.dp ?: 0.dp
-    val paddingRight = element.marginRight?.dp ?: 0.dp
-    val paddingTop = element.marginTop?.dp ?: 0.dp
-    val paddingBottom = element.marginBottom?.dp ?: 0.dp
-
-    // Add default padding if all margins are 0 to make text visible
-    val hasZeroMargins = paddingLeft == 0.dp && paddingRight == 0.dp && paddingTop == 0.dp && paddingBottom == 0.dp
-    val defaultPadding = if (hasZeroMargins) 12.dp else 0.dp
+    // The dashboard only has a margin for the text body (marginTop/Left/Right/Bottom), no
+    // padding. It used to add a hidden 12dp on every side whenever all four were 0, so a
+    // margin of 0 could never be 0.
+    val marginLeft = element.marginLeft?.dp ?: 0.dp
+    val marginRight = element.marginRight?.dp ?: 0.dp
+    val marginTop = element.marginTop?.dp ?: 0.dp
+    val marginBottom = element.marginBottom?.dp ?: 0.dp
 
     val alignment = when (element.alignment) {
         "left" -> Alignment.Start
@@ -369,26 +441,29 @@ private fun BodyElement(element: BottomSheetElement) {
                 }
             )
             .padding(
-                start = paddingLeft + defaultPadding,
-                end = paddingRight + defaultPadding,
-                top = paddingTop + defaultPadding,
-                bottom = paddingBottom + defaultPadding
+                start = marginLeft,
+                end = marginRight,
+                top = marginTop,
+                bottom = marginBottom
             ),
         horizontalAlignment = alignment,
         content = {
             if (!element.titleText.isNullOrBlank()) {
                 // Parse fontSize from JsonElement (can be String or Int)
-                val titleFontSizeValue = element.titleFontStyle?.fontSize?.asInt(element.titleFontSize ?: 16) ?: element.titleFontSize ?: 16
+                val titleFontSizeValue =
+                    element.titleFontStyle?.fontSize?.asInt(element.titleFontSize ?: 16)
+                        ?: element.titleFontSize ?: 16
 
                 CommonText(
                     modifier = Modifier.fillMaxWidth(),
                     text = element.titleText,
-                    lineHeight = ((element.titleLineHeight ?: 1f) * titleFontSizeValue),
+                    lineHeight = element.titleLineHeight?.times(titleFontSizeValue),
                     styling = TextStyling(
                         color = element.titleFontStyle?.colour,
                         fontSize = titleFontSizeValue,
                         fontFamily = element.titleFontStyle?.fontFamily ?: "",
-                        textAlign = element.titleFontStyle?.alignment ?: element.alignment, // Use fontStyle alignment first
+                        textAlign = element.titleFontStyle?.alignment
+                            ?: element.alignment, // Use fontStyle alignment first
                         fontDecoration = element.titleFontStyle?.decoration
                     )
                 )
@@ -402,17 +477,20 @@ private fun BodyElement(element: BottomSheetElement) {
                 )
 
                 // Parse fontSize from JsonElement (can be String or Int)
-                val descFontSizeValue = element.descriptionFontStyle?.fontSize?.asInt(element.descriptionFontSize ?: 14) ?: element.descriptionFontSize ?: 14
+                val descFontSizeValue =
+                    element.descriptionFontStyle?.fontSize?.asInt(element.descriptionFontSize ?: 14)
+                        ?: element.descriptionFontSize ?: 14
 
                 CommonText(
                     modifier = Modifier.fillMaxWidth(),
                     text = element.descriptionText,
-                    lineHeight = ((element.descriptionLineHeight ?: 1f) * descFontSizeValue),
+                    lineHeight = element.descriptionLineHeight?.times(descFontSizeValue),
                     styling = TextStyling(
                         color = element.descriptionFontStyle?.colour,
                         fontSize = descFontSizeValue,
                         fontFamily = element.descriptionFontStyle?.fontFamily ?: "",
-                        textAlign = element.descriptionFontStyle?.alignment ?: element.alignment, // Use fontStyle alignment first
+                        textAlign = element.descriptionFontStyle?.alignment
+                            ?: element.alignment, // Use fontStyle alignment first
                         fontDecoration = element.descriptionFontStyle?.decoration
                     )
                 )
@@ -442,6 +520,16 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
         Color.Black
     }
 
+    val borderStroke = try {
+        val colorString = element.cta?.container?.borderColor?.takeIf { it.isNotBlank() }
+        val width = element.cta?.container?.borderWidth?.asInt(0) ?: 0
+        if (colorString != null && width > 0) {
+            BorderStroke(width.dp, Color(colorString.toColorInt()))
+        } else null
+    } catch (_: Exception) {
+        null
+    }
+
     // Support both nested cta.text.color and flat ctaTextColour
     val textColor = try {
         val colorString = element.cta?.text?.color ?: element.ctaTextColour ?: "#FFFFFF"
@@ -452,7 +540,8 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
 
     // Support both nested and flat height/width
     val buttonHeight = (element.cta?.container?.height ?: element.ctaHeight?.asInt(50))?.dp ?: 50.dp
-    val buttonWidth = (element.cta?.container?.ctaWidth?.asInt(100) ?: element.ctaWidth?.asInt(100))?.dp ?: 100.dp
+    val buttonWidth =
+        (element.cta?.container?.ctaWidth?.asInt(100) ?: element.ctaWidth?.asInt(100))?.dp ?: 100.dp
 
     // Support both nested cta.container.backgroundColor and flat ctaBackgroundColor
     val ctaBackgroundColor = try {
@@ -491,12 +580,17 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
             Button(
                 onClick = onClick,
                 shape = RoundedCornerShape(
-                    topStart = (element.cta?.cornerRadius?.topLeft ?: element.ctaBorderRadius?.topLeft ?: 0).dp,
-                    topEnd = (element.cta?.cornerRadius?.topRight ?: element.ctaBorderRadius?.topRight ?: 0).dp,
-                    bottomEnd = (element.cta?.cornerRadius?.bottomRight ?: element.ctaBorderRadius?.bottomRight ?: 0).dp,
-                    bottomStart = (element.cta?.cornerRadius?.bottomLeft ?: element.ctaBorderRadius?.bottomLeft ?: 0).dp
+                    topStart = (element.cta?.cornerRadius?.topLeft
+                        ?: element.ctaBorderRadius?.topLeft ?: 0).dp,
+                    topEnd = (element.cta?.cornerRadius?.topRight
+                        ?: element.ctaBorderRadius?.topRight ?: 0).dp,
+                    bottomEnd = (element.cta?.cornerRadius?.bottomRight
+                        ?: element.ctaBorderRadius?.bottomRight ?: 0).dp,
+                    bottomStart = (element.cta?.cornerRadius?.bottomLeft
+                        ?: element.ctaBorderRadius?.bottomLeft ?: 0).dp
                 ),
                 colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
+                border = borderStroke,
                 modifier = Modifier
                     .height(buttonHeight)
                     .then(
@@ -505,7 +599,8 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
                     ),
                 content = {
                     // Support both nested cta.text.fontDecoration and flat ctaFontDecoration
-                    val decoration = element.cta?.text?.fontDecoration ?: element.ctaFontDecoration ?: emptyList()
+                    val decoration = element.cta?.text?.fontDecoration ?: element.ctaFontDecoration
+                    ?: emptyList()
 
                     val ctaFontWeight =
                         if (decoration.contains("bold")) FontWeight.Bold else FontWeight.Normal
@@ -515,7 +610,8 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
                         if (decoration.contains("underline")) TextDecoration.Underline else null
 
                     // Support both nested cta.text.fontFamily and flat ctaFontFamily
-                    val fontName = element.cta?.text?.fontFamily ?: element.ctaFontFamily ?: "Poppins"
+                    val fontName =
+                        element.cta?.text?.fontFamily ?: element.ctaFontFamily ?: "Poppins"
 
                     val fontFamily = try {
                         val provider = GoogleFont.Provider(
@@ -541,7 +637,8 @@ private fun CTAElement(element: BottomSheetElement, onClick: () -> Unit = {}) {
                         text = element.ctaText ?: "Click",
                         styling = TextStyling(
                             color = element.cta?.text?.color ?: element.ctaTextColour,
-                            fontSize = element.cta?.text?.fontSize ?: element.ctaFontSize?.toIntOrNull(),
+                            fontSize = element.cta?.text?.fontSize
+                                ?: element.ctaFontSize?.toIntOrNull(),
                             fontFamily = element.cta?.text?.fontFamily ?: "",
                             fontDecoration = decoration
                         )

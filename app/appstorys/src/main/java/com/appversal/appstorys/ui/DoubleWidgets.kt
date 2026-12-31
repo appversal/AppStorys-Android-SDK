@@ -1,9 +1,9 @@
 package com.appversal.appstorys.ui
 
+import com.appversal.appstorys.utils.SdkErrorTracker
+import com.appversal.appstorys.utils.GifImageLoader
 import android.graphics.drawable.Drawable
-import android.os.Build.VERSION.SDK_INT
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -19,12 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.appversal.appstorys.utils.isGifUrl
-import kotlinx.coroutines.delay
-import coil.ImageLoader
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.rememberAsyncImagePainter
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.airbnb.lottie.compose.LottieAnimation
@@ -32,6 +28,8 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.appversal.appstorys.api.WidgetDetails
+import com.appversal.appstorys.ui.modals.MediaType
+import com.appversal.appstorys.ui.modals.determineMediaType
 
 @Composable
 internal fun DoubleWidgets(
@@ -39,45 +37,20 @@ internal fun DoubleWidgets(
     itemContent: @Composable (index: Int) -> Unit,
     pagerState: PagerState,
     itemsCount: Int,
-    autoSlideDuration: Long = AUTO_SLIDE_DURATION,
-    selectedColor: Color = Color.Black,
-    unSelectedColor: Color = Color.Gray,
-    selectedLength: Dp = 20.dp,
-    dotSize: Dp = 8.dp,
-    spacingBetweenImagesAndDots: Dp = 12.dp,
-    width: Dp? = null
+    autoSlideDuration: Long = AUTO_SLIDE_DURATION
 ) {
-    val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
+    val progress = rememberAutoSlideProgress(pagerState, autoSlideDuration)
 
-    LaunchedEffect(!isDragged) {
-        if (!isDragged) {
-            while (true) {
-                delay(autoSlideDuration)
-                val nextPage = (pagerState.currentPage + 1) % itemsCount
-                pagerState.animateScrollToPage(nextPage)
-            }
-        }
-    }
-
-    Column(
+    Box(
         modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.TopCenter
     ) {
         HorizontalPager(state = pagerState) { page ->
-            itemContent(page)
+            itemContent(page % itemsCount)
 
         }
         if (itemsCount > 1) {
-            Spacer(modifier = Modifier.height(spacingBetweenImagesAndDots))
-            DotsIndicator(
-                modifier = Modifier.padding(horizontal = 8.dp).then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()),
-                totalDots = itemsCount,
-                selectedIndex = pagerState.currentPage % itemsCount,
-                dotSize = dotSize,
-                selectedColor = selectedColor,
-                unSelectedColor = unSelectedColor,
-                selectedLength = selectedLength
-            )
+            WidgetDots(pagerState, itemsCount, progress)
         }
     }
 }
@@ -120,16 +93,13 @@ internal fun ImageCard(
                 )
             }
 
+            // Video sizes to its own aspect ratio, so it is never cropped or stretched.
+            determineMediaType(imageUrl) == MediaType.VIDEO -> {
+                WidgetVideo(videoUrl = imageUrl, soundToggle = widgetDetails.styling?.soundToggle)
+            }
+
             isGifUrl(imageUrl) -> {
-                val imageLoader = ImageLoader.Builder(context)
-                    .components {
-                        if (SDK_INT >= 28) {
-                            add(ImageDecoderDecoder.Factory())
-                        } else {
-                            add(GifDecoder.Factory())
-                        }
-                    }
-                    .build()
+                val imageLoader = GifImageLoader.get(context)
 
                 val painter = rememberAsyncImagePainter(
                     ImageRequest.Builder(context)
@@ -163,6 +133,17 @@ internal fun ImageCard(
                         .crossfade(true)
                         .build(),
                     contentDescription = null,
+                    onError = { assetError ->
+                        SdkErrorTracker.onAssetFailed(
+                            campaignId = null,
+                            campaignType = "WID",
+                            screen = null,
+                            assetType = "image",
+                            url = assetError.result.request.data.toString(),
+                            message = assetError.result.throwable.message
+                                ?: assetError.result.throwable::class.java.simpleName
+                        )
+                    },
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier
                         .then(if (height != null) Modifier.height(height) else Modifier)

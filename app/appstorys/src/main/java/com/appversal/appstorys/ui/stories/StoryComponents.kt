@@ -1,14 +1,27 @@
 package com.appversal.appstorys.ui.stories
 
 import android.content.Context
+import com.appversal.appstorys.R
+import com.appversal.appstorys.utils.GifImageLoader
 import android.content.Intent
 import android.content.SharedPreferences
-import android.os.Build.VERSION.SDK_INT
 import android.util.Log
+import android.view.LayoutInflater
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -19,6 +32,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,7 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,14 +61,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -63,7 +81,9 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
@@ -74,15 +94,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.airbnb.lottie.compose.LottieAnimation
@@ -97,12 +115,6 @@ import com.appversal.appstorys.api.StoryGroupStyling
 import com.appversal.appstorys.api.StorySlide
 import com.appversal.appstorys.api.TextStyling
 import com.appversal.appstorys.ui.common_components.CommonText
-import com.appversal.appstorys.ui.common_components.ShareButton
-import com.appversal.appstorys.ui.common_components.createShareButtonConfig
-import com.appversal.appstorys.ui.common_components.SoundToggleButton
-import com.appversal.appstorys.ui.common_components.createSoundToggleButtonConfig
-import com.appversal.appstorys.ui.common_components.CrossButton
-import com.appversal.appstorys.ui.common_components.createCrossButtonConfig
 import com.appversal.appstorys.ui.common_components.CTAButton
 import com.appversal.appstorys.ui.common_components.createCTAButtonConfig
 import com.appversal.appstorys.utils.VideoCache
@@ -148,7 +160,7 @@ internal fun StoryCircles(
             items = sortedStoryGroups,
             key = { storyGroup -> storyGroup.id ?: storyGroup.hashCode() }
         ) { storyGroup ->
-            if (storyGroup.thumbnail != null) {
+            if (!storyGroup.thumbnail.isNullOrEmpty()) {
                 StoryItem(
                     isStoryGroupViewed = viewedStories.contains(storyGroup.id),
                     imageUrl = storyGroup.thumbnail,
@@ -204,7 +216,9 @@ internal fun StoryItem(
     }
 
     // Font decoration
-    val fontDecoration = currentState?.fontDecoration ?: emptyList()
+    val fontDecoration = currentState?.fontDecoration
+        ?: groupStyling?.name?.fontDecoration
+        ?: emptyList()
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -295,17 +309,7 @@ internal fun StoryItem(
 
                         // GIF images
                         isGifUrl(imageUrl) -> {
-                            val imageLoader = remember(context) {
-                                ImageLoader.Builder(context)
-                                    .components {
-                                        if (SDK_INT >= 28) {
-                                            add(ImageDecoderDecoder.Factory())
-                                        } else {
-                                            add(GifDecoder.Factory())
-                                        }
-                                    }
-                                    .build()
-                            }
+                            val imageLoader = GifImageLoader.get(context)
 
                             val painter = rememberAsyncImagePainter(
                                 ImageRequest.Builder(context)
@@ -381,12 +385,26 @@ internal fun StoryScreenContent(
     sendClickEvent: (Pair<StorySlide, String>) -> Unit,
     campaignId: String
 ) {
-    val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Hold the screen while the viewer is up — a story is a full-screen media
+    // surface and was letting the device's screen timeout cut videos mid-play.
+    // keepScreenOn is the window flag scoped to this view's lifetime: released
+    // automatically when the sheet is dismissed, no wake lock or permission.
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
     var isHolding by remember { mutableStateOf(false) }
-    var isMuted by rememberSaveable { mutableStateOf(false) }
+    // The studio's sound toggle carries the initial state: defaultSound == "no"
+    // means "start muted". Previously this was ignored and every story opened
+    // unmuted regardless of how it was authored.
+    var isMuted by rememberSaveable {
+        mutableStateOf(storyGroup.styling?.soundToggle?.defaultSound == "no")
+    }
     var isDismissing by remember { mutableStateOf(false) }
 
     // Transition state to prevent flicker when switching slides (especially video -> image)
@@ -406,15 +424,53 @@ internal fun StoryScreenContent(
     var isVideoReady by remember { mutableStateOf(false) }
     var videoDuration by remember { mutableStateOf(0L) }
     var isBuffering by remember { mutableStateOf(false) }
+    // Natural aspect ratio (width / height) of the currently loaded background video,
+    // used so its "position" styling can be honoured the same way it is for images —
+    // see the RESIZE_MODE_FIT branch below.
+    var videoAspectRatio by remember { mutableStateOf<Float?>(null) }
 
     val scope = rememberCoroutineScope()
 
     // Use a set for O(1) lookup instead of list - reset on story group change
     val completedSlides = remember(storyGroup.id) { mutableSetOf<Int>() }
 
-    val isImage = currentSlide.image != null
-    // Use slideShowTime from styling if available, otherwise default to 5 seconds
-    val storyDuration = if (isImage) (storyGroup.styling?.slideShowTime ?: 5) * 1000 else 0
+    val isImage = currentSlide.video == null
+    // Longest studio-canvas (foreground) video on this slide, reported by its player
+    // once ready; 0 until then / when there is none. Reset per slide below.
+    var foregroundVideoMs by remember { mutableLongStateOf(0L) }
+    // Image slides last slideShowTime (default 5 s) — or longer, if a foreground
+    // video on them runs longer, so the video isn't cut off mid-play. Background
+    // video slides are timed by the player itself (storyDuration unused there).
+    val storyDuration = if (isImage) {
+        maxOf((storyGroup.styling?.slideShowTime ?: 5) * 1000L, foregroundVideoMs).toInt()
+    } else 0
+
+    // True when the slide carries ANY playable video — the full-screen background
+    // video and/or a studio-canvas foreground video. Drives the visibility of the
+    // header sound toggle, which controls all of them together. Previously the
+    // toggle keyed off the background video alone, so a slide whose only audio
+    // came from a studio-canvas video had no way to be muted.
+    val slideHasVideo = remember(currentSlide) {
+        !isImage || currentSlide.content?.video.orEmpty().any { !it.link.isNullOrEmpty() }
+    }
+
+    // The link the share sheet should hand out: the legacy single-CTA link when
+    // present, otherwise the first studio-array CTA that has a redirect. The
+    // share button is offered whenever the slide has something to share — i.e.
+    // any CTA at all (legacy, normal, image or swipe-up) with a link behind it,
+    // rather than only the legacy link + buttonText pair.
+    val shareLink: String? = remember(currentSlide) {
+        currentSlide.link?.takeIf { it.isNotEmpty() }
+            ?: currentSlide.content?.ctas.orEmpty()
+                .firstNotNullOfOrNull { cta ->
+                    (cta.redirectUrl ?: cta.url)?.takeIf { it.isNotEmpty() }
+                }
+    }
+
+    // INPUT-interaction keyboard focus — when true, pauses the slide timer so
+    // the user has time to type. Only set by the INPUT widget; all other
+    // interactions leave it false and the slide auto-advances normally.
+    var isInputFocused by remember(storyGroup.id, currentSlideIndex) { mutableStateOf(false) }
 
     // Optimized ExoPlayer with LoadControl for smooth playback
     val loadControl = remember {
@@ -441,6 +497,15 @@ internal fun StoryScreenContent(
                 playWhenReady = true
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
+    }
+
+    // The player is built with ExoPlayer's default volume (1f) and `isMuted` only
+    // ever reached it from the toggle's click handler — so a group authored
+    // defaultSound == "no" opened with the icon saying "muted" while the video
+    // played out loud, until the first tap brought the two back in line. Drive
+    // the volume from the state itself, like the studio-canvas videos already do.
+    LaunchedEffect(player, isMuted) {
+        player.volume = if (isMuted) 0f else 1f
     }
 
     // Properly stop and reset player when story group changes
@@ -500,6 +565,26 @@ internal fun StoryScreenContent(
                     }
                 }
             }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // Observational only — playback behaviour is untouched.
+                com.appversal.appstorys.utils.SdkErrorTracker.onAssetFailed(
+                    campaignId = null,
+                    campaignType = "STR",
+                    screen = null,
+                    assetType = "video",
+                    url = null,
+                    message = error.message ?: error.errorCodeName
+                )
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoAspectRatio = if (videoSize.width > 0 && videoSize.height > 0) {
+                    (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                } else {
+                    null
+                }
+            }
         }
         player.addListener(listener)
 
@@ -548,6 +633,8 @@ internal fun StoryScreenContent(
         isVideoReady = false
         isBuffering = false
         videoDuration = 0L
+        foregroundVideoMs = 0L
+        videoAspectRatio = null
         sendEvent(Pair(currentSlide, "IMP"))
 
         player.stop()
@@ -565,8 +652,19 @@ internal fun StoryScreenContent(
     }
 
     // Optimized progress tracking with better video duration handling
-    LaunchedEffect(storyGroup.id, currentSlideIndex, isHolding, isDismissing, isVideoReady) {
-        if (isHolding || isDismissing) {
+    LaunchedEffect(
+        storyGroup.id,
+        currentSlideIndex,
+        isHolding,
+        isDismissing,
+        isVideoReady,
+        isInputFocused,
+        // A foreground video reporting its length mid-slide lengthens the slide;
+        // the loop re-bases its start time from the current progress, so the bar
+        // simply slows down rather than jumping.
+        storyDuration
+    ) {
+        if (isHolding || isDismissing || isInputFocused) {
             return@LaunchedEffect
         }
 
@@ -595,6 +693,10 @@ internal fun StoryScreenContent(
                     progress = (currentPos.toFloat() / duration).coerceIn(0f, 1f)
                     delay(PROGRESS_UPDATE_INTERVAL_MS)
                 }
+
+                // A tap stops the player, which ends this loop early. The tap already changed
+                // the slide, so advancing here too would skip one. A failed video still advances.
+                if (progress < 1f && player.playerError == null) return@LaunchedEffect
             }
         }
 
@@ -620,17 +722,38 @@ internal fun StoryScreenContent(
         isDismissing = sheetState.targetValue == SheetValue.Hidden
     }
 
-    LaunchedEffect(isHolding, isDismissing) {
+    LaunchedEffect(isHolding, isDismissing, isInputFocused) {
         when {
-            isDismissing || isHolding -> player.pause()
+            isDismissing || isHolding || isInputFocused -> player.pause()
             else -> player.play()
         }
     }
+
+    // Material3's sheet wraps its content in imePadding(), so an open keyboard shrinks
+    // the sheet and the whole canvas re-fits smaller and higher. Keep measuring at the
+    // keyboard-closed height; the part behind the keyboard is simply clipped, and only
+    // the focused input interaction moves (see StorySlideForeground).
+    val ime = WindowInsets.ime
+    val closedHeight = remember(LocalConfiguration.current) { intArrayOf(0) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding() // keep canvas and background within the safe area
+            // Must stay after navigationBarsPadding: the IME consumes the nav inset, so
+            // outside it the canvas would grow by one nav bar while the keyboard is open.
+            .layout { measurable, constraints ->
+                closedHeight[0] =
+                    if (ime.getBottom(this) == 0) constraints.maxHeight
+                    else maxOf(closedHeight[0], constraints.maxHeight)
+                val placeable = measurable.measure(
+                    constraints.copy(minHeight = closedHeight[0], maxHeight = closedHeight[0])
+                )
+                layout(placeable.width, constraints.constrainHeight(placeable.height)) {
+                    placeable.place(0, 0)
+                }
+            }
             .pointerInput(storyGroup.id, slides.size, currentSlideIndex) {
                 var startPosition: Offset? = null
                 var startTime = 0L
@@ -687,7 +810,13 @@ internal fun StoryScreenContent(
                                     when {
                                         // ⬅️ Left tap → previous slide
                                         isLeftTap && currentSlideIndex > 0 -> {
+                                            // Remove BOTH: the slide being left AND the
+                                            // destination slide — the destination was marked
+                                            // completed when we moved forward past it, which
+                                            // kept its progress bar pinned at full instead of
+                                            // refilling from zero on the way back.
                                             completedSlides.remove(currentSlideIndex)
+                                            completedSlides.remove(currentSlideIndex - 1)
                                             // Stop player and show transition overlay immediately to prevent flicker
                                             player.stop()
                                             isTransitioning = true
@@ -727,14 +856,43 @@ internal fun StoryScreenContent(
                 }
             },
         content = {
-            // Story Content with optimized image loading
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                // Image content with support for Lottie, GIF, and regular images
+            // ── Layer 1: Background colour / gradient ────────────────────────────────
+            // Always fills the full safe-area screen regardless of canvas aspect ratio.
+            StorySlideBackgroundColour(currentSlide.styling?.background)
+
+            // ── Layers 2 & 3: inside BoxWithConstraints so canvas dimensions are ──────
+            // computed once and shared between background media and foreground content.
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val designW =
+                    currentSlide.content?.canva?.width?.takeIf { it > 0f } ?: STORY_DESIGN_WIDTH
+                val designH =
+                    currentSlide.content?.canva?.height?.takeIf { it > 0f } ?: STORY_DESIGN_HEIGHT
+                val aspect = designH / designW
+                val fitByW = maxWidth * aspect <= maxHeight
+                val canvasW = if (fitByW) maxWidth else maxHeight / aspect
+                val canvasH = if (fitByW) maxWidth * aspect else maxHeight
+
+                // Background media metadata from the slide styling.
+                val mediaMeta = currentSlide.styling?.background?.media
+                // sizing="fill" → media crop-fills the safe-area screen.
+                // sizing="fit"  → media fits inside the canvas box (default).
+                val sizingFill = mediaMeta?.sizing == "fill"
+                val mediaAlign = backgroundMediaAlignment(mediaMeta?.position)
+
+                // "fill" crop-covers the whole screen. "fit" must live in the SAME box as
+                // the foreground canvas below: the studio fits it to the canvas and every
+                // element is authored relative to that canvas. Fitting it to the full
+                // screen instead made it a few % larger whenever the screen isn't exactly
+                // the canvas aspect, so a bottom-anchored image crept up underneath
+                // elements that were authored flush against its top edge.
+                val mediaBox =
+                    if (sizingFill) Modifier.fillMaxSize()
+                    else Modifier.size(canvasW, canvasH).align(Alignment.Center)
+
+                // ── Layer 2: Background image ────────────────────────────────────────
                 if (currentSlide.image != null) {
                     val imageUrl = currentSlide.image
+                    val imgMod = mediaBox
 
                     when {
                         // Lottie animation (.json or .lottie files)
@@ -742,32 +900,19 @@ internal fun StoryScreenContent(
                             val composition by rememberLottieComposition(
                                 spec = LottieCompositionSpec.Url(imageUrl)
                             )
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = imgMod, contentAlignment = mediaAlign) {
                                 LottieAnimation(
                                     composition = composition,
                                     iterations = LottieConstants.IterateForever,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
+                                    contentScale = if (sizingFill) ContentScale.Crop else ContentScale.Fit
                                 )
                             }
                         }
 
                         // GIF images
                         isGifUrl(imageUrl) -> {
-                            val imageLoader = remember(context) {
-                                ImageLoader.Builder(context)
-                                    .components {
-                                        if (SDK_INT >= 28) {
-                                            add(ImageDecoderDecoder.Factory())
-                                        } else {
-                                            add(GifDecoder.Factory())
-                                        }
-                                    }
-                                    .build()
-                            }
+                            val imageLoader = GifImageLoader.get(context)
 
                             val painter = rememberAsyncImagePainter(
                                 ImageRequest.Builder(context)
@@ -785,8 +930,9 @@ internal fun StoryScreenContent(
                             Image(
                                 painter = painter,
                                 contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit
+                                modifier = imgMod,
+                                contentScale = if (sizingFill) ContentScale.Crop else ContentScale.Fit,
+                                alignment = mediaAlign
                             )
                         }
 
@@ -805,25 +951,52 @@ internal fun StoryScreenContent(
                             Image(
                                 painter = rememberAsyncImagePainter(imageRequest),
                                 contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit
+                                modifier = imgMod,
+                                contentScale = if (sizingFill) ContentScale.Crop else ContentScale.Fit,
+                                alignment = mediaAlign
                             )
                         }
                     }
                 }
 
-                // Video content
+                // ── Layer 2: Background video ────────────────────────────────────────
                 if (currentSlide.video != null) {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                this.player = player
-                                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-                                useController = false
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    // fit and fill are both resolved against the full screen now (not the
+                    // canva-letterboxed box); RESIZE_MODE_FIT/ZOOM below does the fit/crop math.
+                    val playerViewFactory: (Context) -> PlayerView = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.appstorys_story_player_view, null) as PlayerView).apply {
+                            this.player = player
+                            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+                            useController = false
+                        }
+                    }
+
+                    if (sizingFill || videoAspectRatio == null) {
+                        // Crop-fill (or aspect ratio not known yet) — fill the screen and let
+                        // ExoPlayer's resize mode do the crop/fit math, same as before.
+                        AndroidView(
+                            factory = playerViewFactory,
+                            update = { view ->
+                                // RESIZE_MODE_ZOOM (4) = crop-fill; RESIZE_MODE_FIT (0) = letterbox
+                                view.resizeMode = if (sizingFill) 4 else 0
+                            },
+                            // Compose doesn't clip Android views: a zoomed video taller than the
+                            // safe area would spill under the status and navigation bars.
+                            modifier = mediaBox.clipToBounds()
+                        )
+                    } else {
+                        // "fit" sizing with a known aspect ratio — size the player view to the
+                        // video's own aspect ratio (like ContentScale.Fit does for images) and
+                        // align it within the canvas box using the same `position` styling the
+                        // image path above already honours.
+                        Box(modifier = mediaBox, contentAlignment = mediaAlign) {
+                            AndroidView(
+                                factory = playerViewFactory,
+                                update = { view -> view.resizeMode = 0 },
+                                modifier = Modifier.aspectRatio(videoAspectRatio!!)
+                            )
+                        }
+                    }
 
                     // Show loading indicator only while initially buffering
                     if (isBuffering) {
@@ -839,76 +1012,142 @@ internal fun StoryScreenContent(
                     }
                 }
 
-                // CTA Button
-                if (currentSlide.link?.isNotEmpty() == true && currentSlide.buttonText?.isNotEmpty() == true) {
-                    val styling = currentSlide.styling
-                    val ctaConfig = styling?.cta
-                    val container = ctaConfig?.container
-                    val cornerRadius = ctaConfig?.cornerRadius
-                    val ctaMargin = ctaConfig?.margin ?: styling?.ctaMargins
-                    val ctaText = ctaConfig?.text
-
-                    val alignmentStr = container?.alignment ?: styling?.ctaAlignment
-                    val alignment = when (alignmentStr?.lowercase()) {
-                        "left" -> Alignment.BottomStart
-                        "right" -> Alignment.BottomEnd
-                        else -> Alignment.BottomCenter
-                    }
-
-                    val ctaButtonConfig = createCTAButtonConfig(
-                        textColor = ctaText?.color ?: styling?.ctaText?.fontColor ?: "#FFFFFF",
-                        textSize = ctaText?.fontSize ?: styling?.ctaText?.fontSize ?: 12,
-                        fontFamily = ctaText?.fontFamily,
-                        fontDecoration = ctaText?.fontDecoration,
-                        marginTop = ctaMargin?.top ?: 12,
-                        marginEnd = ctaMargin?.right ?: 12,
-                        marginBottom = ctaMargin?.bottom ?: 12,
-                        marginStart = ctaMargin?.left ?: 12,
-                        height = container?.height ?: styling?.ctaHeight ?: 32,
-                        width = container?.ctaWidth,
-                        borderColorString = container?.borderColor
-                            ?: styling?.ctaBackground?.borderColor,
-                        borderWidth = container?.borderWidth ?: styling?.borderWidth ?: 2,
-                        fullWidth = container?.ctaFullWidth ?: styling?.fullWidthCta ?: false,
-                        backgroundColorString = container?.backgroundColor
-                            ?: styling?.ctaBackground?.backgroundColor ?: "#FFFFFF",
-                        alignment = alignmentStr ?: "center",
-                        borderRadiusTopLeft = cornerRadius?.topLeft ?: 12,
-                        borderRadiusTopRight = cornerRadius?.topRight ?: 12,
-                        borderRadiusBottomLeft = cornerRadius?.bottomLeft ?: 12,
-                        borderRadiusBottomRight = cornerRadius?.bottomRight ?: 12
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .align(alignment)
-                            .navigationBarsPadding()
-                    ) {
-                        CTAButton(
-                            text = currentSlide.buttonText ?: "",
-                            config = ctaButtonConfig,
-                            onClick = {
-                                try {
-                                    uriHandler.openUri(currentSlide.link)
-                                } catch (e: Exception) {
-                                    Log.e("StoryScreen", "Failed to open link: ${e.message}")
-                                }
-                                sendEvent(Pair(currentSlide, "CLK"))
-                                sendClickEvent(Pair(currentSlide, "clicked"))
+                // ── Input-focus dim, OUTSIDE the canvas ──────────────────────────────
+                // StorySlideForeground dims everything inside the canvas box; on screens
+                // whose aspect differs from the canvas there are bars around it that
+                // dim can't reach. Cover just those bars (everything except the canvas
+                // rect), so each pixel is dimmed exactly once at the same strength.
+                val focusManager = LocalFocusManager.current
+                val keyboardController = LocalSoftwareKeyboardController.current
+                val barDim = animateFloatAsState(
+                    targetValue = if (isInputFocused) 0.4f else 0f,
+                    animationSpec = tween(200),
+                    label = "inputBarDim"
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val l = (size.width - canvasW.toPx()) / 2f
+                            val t = (size.height - canvasH.toPx()) / 2f
+                            clipRect(
+                                left = l,
+                                top = t,
+                                right = size.width - l,
+                                bottom = size.height - t,
+                                clipOp = ClipOp.Difference
+                            ) {
+                                drawRect(Color.Black.copy(alpha = barDim.value))
                             }
+                        }
+                        // Taps on the bars dismiss the keyboard instead of turning the page;
+                        // attached only while a field has focus (see StorySlideForeground).
+                        .then(
+                            if (isInputFocused) Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            } else Modifier
                         )
-                    }
-                }
+                )
 
-                // Transition overlay to mask content swap and prevent flicker
-                if (isTransitioning) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
+                // ── Layer 3: Foreground canvas content ───────────────────────────────
+                // All studio elements (text, images, shapes, CTAs, interactions) are
+                // always positioned as percentages of the canvas, centred on screen.
+                Box(
+                    modifier = Modifier
+                        .size(canvasW, canvasH)
+                        .align(Alignment.Center)
+                ) {
+                    // ---- Studio editor: foreground content (images, videos, text, ctas,
+                    // elements, interactions). Layered ABOVE the background image/video
+                    // and BELOW the legacy single-CTA button & header overlay.
+                    StorySlideForeground(
+                        slide = currentSlide,
+                        // "clicked" is sent by StorySlideForeground through onTrack, with the CTA's data
+                        onCtaClick = { redirect ->
+                            // A page name / deep link closes the story first, so the host screen shows
+                            AppStorys.handleNavigation(redirect, onClose = onDismiss, closeBeforeInAppLink = true)
+                        },
+                        muted = isMuted,
+                        // Seconds into the slide, from the same progress the bar shows —
+                        // this is the clock every element's `duration {start,end}`
+                        // window is gated on. It was never passed before, so it sat at
+                        // 0.0 and windowed elements either never appeared or never left.
+                        currentTime = progress.toDouble() *
+                                (if (isImage) storyDuration.toLong() else videoDuration) / 1000.0,
+                        onInputFocusChanged = { focused -> isInputFocused = focused },
+                        onVideoDuration = { ms -> foregroundVideoMs = maxOf(foregroundVideoMs, ms) },
+                        onTrack = { event, metadata ->
+                            val withSlide =
+                                metadata + mapOf("story_slide" to (currentSlide.id ?: ""))
+                            trackEvents(campaignId, event, withSlide)
+                        }
                     )
-                }
-            }
+
+                    // CTA Button (legacy single-CTA path — kept for backward compat)
+                    if (currentSlide.link?.isNotEmpty() == true && currentSlide.buttonText?.isNotEmpty() == true) {
+                        val styling = currentSlide.styling
+                        val ctaConfig = styling?.cta
+                        val container = ctaConfig?.container
+                        val cornerRadius = ctaConfig?.cornerRadius
+                        val ctaMargin = ctaConfig?.margin ?: styling?.ctaMargins
+                        val ctaText = ctaConfig?.text
+
+                        val alignmentStr = container?.alignment ?: styling?.ctaAlignment
+                        val alignment = when (alignmentStr?.lowercase()) {
+                            "left" -> Alignment.BottomStart
+                            "right" -> Alignment.BottomEnd
+                            else -> Alignment.BottomCenter
+                        }
+
+                        val ctaButtonConfig = createCTAButtonConfig(
+                            textColor = ctaText?.color ?: styling?.ctaText?.fontColor ?: "#FFFFFF",
+                            textSize = ctaText?.fontSize ?: styling?.ctaText?.fontSize ?: 12,
+                            fontFamily = ctaText?.fontFamily,
+                            fontDecoration = ctaText?.fontDecoration,
+                            marginTop = ctaMargin?.top ?: 12,
+                            marginEnd = ctaMargin?.right ?: 12,
+                            marginBottom = ctaMargin?.bottom ?: 12,
+                            marginStart = ctaMargin?.left ?: 12,
+                            height = container?.height ?: styling?.ctaHeight ?: 32,
+                            width = container?.ctaWidth,
+                            borderColorString = container?.borderColor
+                                ?: styling?.ctaBackground?.borderColor,
+                            borderWidth = container?.borderWidth ?: styling?.borderWidth ?: 2,
+                            fullWidth = container?.ctaFullWidth ?: false,
+                            backgroundColorString = container?.backgroundColor
+                                ?: styling?.ctaBackground?.backgroundColor ?: "#FFFFFF",
+                            alignment = alignmentStr ?: "center",
+                            borderRadiusTopLeft = cornerRadius?.topLeft ?: 12,
+                            borderRadiusTopRight = cornerRadius?.topRight ?: 12,
+                            borderRadiusBottomLeft = cornerRadius?.bottomLeft ?: 12,
+                            borderRadiusBottomRight = cornerRadius?.bottomRight ?: 12
+                        )
+
+                        Box(modifier = Modifier.align(alignment)) {
+                            CTAButton(
+                                text = currentSlide.buttonText ?: "",
+                                config = ctaButtonConfig,
+                                onClick = {
+                                    sendClickEvent(Pair(currentSlide, "clicked"))
+                                    // A page name / deep link closes the story first, so the host screen shows
+                                    AppStorys.handleNavigation(currentSlide.link, onClose = onDismiss, closeBeforeInAppLink = true)
+                                }
+                            )
+                        }
+                    }
+
+                    // Transition overlay — use the slide's background colour/gradient
+                    // instead of black so the canvas area matches the full-screen
+                    // background layer (Layer 1) for the duration of the content swap.
+                    if (isTransitioning) {
+                        StorySlideBackgroundColour(currentSlide.styling?.background)
+                    }
+                } // end foreground canvas Box
+            } // end BoxWithConstraints
 
             // Header overlay - Fixed at top with Column for proper layout
             Column(
@@ -939,24 +1178,26 @@ internal fun StoryScreenContent(
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp)),
                                 color = Color.White,
-                                trackColor = Color.White.copy(alpha = 0.3f),
+                                // 0.3-alpha white vanishes on white backgrounds; neutral grey is
+                                // visible on both light and dark/coloured story backgrounds.
+                                trackColor = Color(0xFFCCCCCC).copy(alpha = 0.7f),
                             )
                         }
                     }
                 )
 
                 // Header row with user info and action buttons
-                // Use Alignment.Top so button margins don't push the entire row down
                 Row(
                     modifier = Modifier
                         .fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     // Left side: Thumbnail + Name - centered vertically within itself
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(
+                        // weight: the buttons are measured first, so a long name can't squash them
+                        modifier = Modifier.weight(1f).padding(
                             top = 18.dp,
                             start = 18.dp
                         ), // Small padding to align with default button position
@@ -988,17 +1229,7 @@ internal fun StoryScreenContent(
 
                                 // GIF images
                                 thumbnailUrl != null && isGifUrl(thumbnailUrl) -> {
-                                    val imageLoader = remember(context) {
-                                        ImageLoader.Builder(context)
-                                            .components {
-                                                if (SDK_INT >= 28) {
-                                                    add(ImageDecoderDecoder.Factory())
-                                                } else {
-                                                    add(GifDecoder.Factory())
-                                                }
-                                            }
-                                            .build()
-                                    }
+                                    val imageLoader = GifImageLoader.get(context)
 
                                     val painter = rememberAsyncImagePainter(
                                         ImageRequest.Builder(context)
@@ -1037,10 +1268,18 @@ internal fun StoryScreenContent(
                             storyGroup.name?.let {
                                 CommonText(
                                     text = it,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     styling = TextStyling(
-                                        color = "#FFFFFF",
-                                        fontSize = 15,
-                                        fontDecoration = listOf("medium"),
+                                        // Honour the group's configured name colour;
+                                        // white stays the fallback.
+                                        color = storyGroup.nameColor?.takeIf { c -> c.isNotBlank() }
+                                            ?: "#FFFFFF",
+                                        fontSize = storyGroup.styling?.name?.size ?: 15,
+                                        // Medium stays the default when no style is chosen.
+                                        fontDecoration = storyGroup.styling?.name?.fontDecoration
+                                            ?.takeIf { d -> d.isNotEmpty() }
+                                            ?: listOf("medium"),
                                         fontFamily = "",
                                     )
                                 )
@@ -1049,63 +1288,38 @@ internal fun StoryScreenContent(
                     )
 
                     // Right side: Action buttons (mute, share, close)
-                    // Align to top so each button's marginTop works independently
+                    // Sizes and margins are fixed; the dashboard's are ignored here.
+                    // Same top padding as the left side, so they centre on the thumbnail.
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.End),
-                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.padding(
+                            top = 18.dp,
+                            start = StoryHeaderButtonGap,
+                            end = StoryHeaderButtonEndMargin
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(StoryHeaderButtonGap),
+                        verticalAlignment = Alignment.CenterVertically,
                         content = {
-                            if (!isImage) {
-                                // NEW IMPLEMENTATION: Using common SoundToggleButton component
+                            if (slideHasVideo) {
                                 val soundToggle = storyGroup.styling?.soundToggle
-                                val isSoundToggleEnabled = soundToggle?.enabled ?: true
 
-                                if (isSoundToggleEnabled) {
-                                    val muteSettings = soundToggle?.mute
-                                    val unmuteSettings = soundToggle?.unmute
-
+                                if (soundToggle?.enabled ?: true) {
+                                    val soundSettings =
+                                        if (isMuted) soundToggle?.mute else soundToggle?.unmute
                                     // Support both "color" and "colors" fields
-                                    val muteColors = muteSettings?.color ?: muteSettings?.colors
-                                    val unmuteColors =
-                                        unmuteSettings?.color ?: unmuteSettings?.colors
+                                    val soundColors = soundSettings?.color ?: soundSettings?.colors
 
-                                    val muteButtonConfig = createSoundToggleButtonConfig(
-                                        fillColorString = muteColors?.fill,
-                                        iconColorString = muteColors?.cross,
-                                        strokeColorString = muteColors?.stroke,
-                                        marginTop = muteSettings?.margin?.top,
-                                        marginEnd = muteSettings?.margin?.right,
-                                        size = muteSettings?.size ?: 32,
-                                        imageUrl = muteSettings?.image
-                                    )
-
-                                    val unmuteButtonConfig = createSoundToggleButtonConfig(
-                                        fillColorString = unmuteColors?.fill,
-                                        iconColorString = unmuteColors?.cross,
-                                        strokeColorString = unmuteColors?.stroke,
-                                        marginTop = unmuteSettings?.margin?.top,
-                                        marginEnd = unmuteSettings?.margin?.right,
-                                        size = unmuteSettings?.size ?: 32,
-                                        imageUrl = unmuteSettings?.image
-                                    )
-
-                                    SoundToggleButton(
-                                        muteConfig = muteButtonConfig,
-                                        unmuteConfig = unmuteButtonConfig,
-                                        isMuted = isMuted,
-                                        onToggle = {
-                                            isMuted = !isMuted
-                                            if (isMuted) {
-                                                player.volume = 0f
-                                            } else {
-                                                player.volume = 1f
-                                            }
-                                        }
+                                    StoryHeaderButton(
+                                        icon = if (isMuted) StoryHeaderIcon.Mute else StoryHeaderIcon.Unmute,
+                                        fillColor = soundColors?.fill,
+                                        iconColor = soundColors?.cross,
+                                        strokeColor = soundColors?.stroke,
+                                        imageUrl = soundSettings?.image,
+                                        onClick = { isMuted = !isMuted }
                                     )
                                 }
                             }
 
-                            if (currentSlide.link?.isNotEmpty() == true && currentSlide.buttonText?.isNotEmpty() == true) {
-                                // NEW IMPLEMENTATION: Using common ShareButton component
+                            if (shareLink != null) {
                                 // Get share button styling from storyGroup
                                 val shareConfig = storyGroup.styling?.share
                                 val isShareEnabled = shareConfig?.enabled ?: true
@@ -1114,39 +1328,36 @@ internal fun StoryScreenContent(
                                     // Support both "color" and "colors" fields
                                     val shareColors = shareConfig?.color ?: shareConfig?.colors
 
-                                    val shareButtonConfig = createShareButtonConfig(
-                                        fillColorString = shareColors?.fill,
-                                        iconColorString = shareColors?.cross,
-                                        strokeColorString = shareColors?.stroke,
-                                        marginTop = shareConfig?.margin?.top,
-                                        marginEnd = shareConfig?.margin?.right,
-                                        size = shareConfig?.size ?: 32,
-                                        imageUrl = shareConfig?.image
-                                    )
-
-                                    ShareButton(
-                                        config = shareButtonConfig,
-                                        onShare = {
+                                    StoryHeaderButton(
+                                        icon = StoryHeaderIcon.Share,
+                                        fillColor = shareColors?.fill,
+                                        iconColor = shareColors?.cross,
+                                        strokeColor = shareColors?.stroke,
+                                        imageUrl = shareConfig?.image,
+                                        onClick = {
                                             context.startActivity(
                                                 Intent.createChooser(
                                                     Intent().apply {
                                                         action = Intent.ACTION_SEND
                                                         putExtra(
                                                             Intent.EXTRA_TEXT,
-                                                            "Check out this story: ${currentSlide.link}"
+                                                            "Check out this story: $shareLink"
                                                         )
                                                         type = "text/plain"
                                                     },
                                                     "Share via"
                                                 )
                                             )
-                                            trackEvents(campaignId, "shared", mapOf("story_slide" to (currentSlide.id ?: "")))
+                                            trackEvents(
+                                                campaignId,
+                                                "shared",
+                                                mapOf("story_slide" to (currentSlide.id ?: ""))
+                                            )
                                         }
                                     )
                                 }
                             }
 
-                            // NEW IMPLEMENTATION: Using common CrossButton component
                             val closeConfig = storyGroup.styling?.crossButton
                             val isCrossEnabled = closeConfig?.enabled ?: true
 
@@ -1154,19 +1365,13 @@ internal fun StoryScreenContent(
                                 // Support both "color" and "colors" fields
                                 val closeColors = closeConfig?.color ?: closeConfig?.colors
 
-                                val crossButtonConfig = createCrossButtonConfig(
-                                    fillColorString = closeColors?.fill,
-                                    crossColorString = closeColors?.cross,
-                                    strokeColorString = closeColors?.stroke,
-                                    marginTop = closeConfig?.margin?.top,
-                                    marginEnd = closeConfig?.margin?.right,
-                                    size = closeConfig?.size ?: 32,
-                                    imageUrl = closeConfig?.image
-                                )
-
-                                CrossButton(
-                                    config = crossButtonConfig,
-                                    onClose = {
+                                StoryHeaderButton(
+                                    icon = StoryHeaderIcon.Close,
+                                    fillColor = closeColors?.fill,
+                                    iconColor = closeColors?.cross,
+                                    strokeColor = closeColors?.stroke,
+                                    imageUrl = closeConfig?.image,
+                                    onClick = {
                                         scope.launch {
                                             sheetState.hide()
                                             onDismiss()
@@ -1180,6 +1385,35 @@ internal fun StoryScreenContent(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private val acceptAnySheetValue: (SheetValue) -> Boolean = { true }
+
+/**
+ * Exactly what material3's `rememberModalBottomSheetState(skipPartiallyExpanded = true)` does
+ * (1.2.1's `rememberSheetState`, line for line), built only from calls that exist with the same
+ * signature in material3 1.2.x and 1.3+.
+ *
+ * material3 1.3 moved `rememberModalBottomSheetState` from `ModalBottomSheet_androidKt` to
+ * `ModalBottomSheetKt` and kept no copy at the old address, so the SDK's compiled call threw
+ * NoSuchMethodError, and opening a story crashed, in apps on Compose BOM 2024.09 or newer.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun rememberStorySheetState(): SheetState {
+    val density = LocalDensity.current
+    return rememberSaveable(
+        true, acceptAnySheetValue,
+        saver = Saver(
+            save = { it.currentValue },
+            restore = { savedValue ->
+                SheetState(true, density, savedValue, acceptAnySheetValue, false)
+            }
+        )
+    ) {
+        SheetState(true, density, SheetValue.Hidden, acceptAnySheetValue, false)
+    }
 }
 
 @UnstableApi
@@ -1197,7 +1431,7 @@ internal fun StoryScreenWrapper(
     // Track current story group internally for smooth transitions
     var currentStoryGroup by remember { mutableStateOf(initialStoryGroup) }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberStorySheetState()
     val scope = rememberCoroutineScope()
 
     // Update internal state when external changes (e.g., from StoriesApp)
@@ -1216,6 +1450,7 @@ internal fun StoryScreenWrapper(
     ModalBottomSheet(
         modifier = Modifier.fillMaxSize(),
         shape = RectangleShape,
+        // Swipe-down or back press. Stories never send "dismissed", however they are closed.
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = Color.Black,
@@ -1234,7 +1469,7 @@ internal fun StoryScreenWrapper(
                 if (!storyGroup.slides.isNullOrEmpty()) {
                     StoryScreenContent(
                         storyGroup = storyGroup,
-                        slides = storyGroup.slides,
+                        slides = storyGroup.slides.sortedBy { it.order ?: 0 },
                         sheetState = sheetState,
                         onDismiss = {
                             scope.launch {
@@ -1316,7 +1551,9 @@ internal fun StoriesApp(
     var initialClickedGroup by remember { mutableStateOf<StoryGroup?>(null) }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Transparent),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent),
         content = {
             StoryCircles(
                 viewedStories = viewedStories,
@@ -1428,6 +1665,25 @@ internal fun StoryAppMain(
         sendClickEvent = sendClickEvent,
         campaignId = campaignId
     )
+}
+
+/**
+ * Maps a background media position string from the studio JSON to a Compose
+ * [Alignment] used for both ContentScale.Crop cropping bias and Box centring.
+ */
+private fun backgroundMediaAlignment(position: String?): Alignment = when (position) {
+    "top-left" -> Alignment.TopStart
+    "top" -> Alignment.TopCenter
+    "top-right" -> Alignment.TopEnd
+    "left" -> Alignment.CenterStart
+    "center" -> Alignment.Center
+    "right" -> Alignment.CenterEnd
+    "bottom-left" -> Alignment.BottomStart
+    "bottom",
+    "bottom-center" -> Alignment.BottomCenter
+
+    "bottom-right" -> Alignment.BottomEnd
+    else -> Alignment.Center
 }
 
 internal fun saveViewedStories(idList: List<String>, sharedPreferences: SharedPreferences) {
